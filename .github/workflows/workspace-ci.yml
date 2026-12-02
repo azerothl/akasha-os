@@ -238,7 +238,8 @@ jobs:
   # Separate CUDA build job (manual / scheduled) to avoid PR timeout
   cuda-build:
     name: CUDA build (manual)
-    runs-on: ubuntu-latest
+    # The CUDA 12.4 package repository below targets Ubuntu 22.04.
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     steps:
