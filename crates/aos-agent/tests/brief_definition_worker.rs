@@ -7,6 +7,11 @@ use tokio::sync::Mutex;
 
 #[tokio::test]
 async fn definition_uses_one_inference_and_only_conversational_actions() {
+    assert_definition_uses_one_inference("Définis un hexagone en une phrase.").await;
+    assert_definition_uses_one_inference("Qu’est-ce qu’un hexagone ?").await;
+}
+
+async fn assert_definition_uses_one_inference(statement: &str) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let broker = tokio::spawn(aos_ipc::broker::serve(listener));
@@ -72,7 +77,7 @@ async fn definition_uses_one_inference_and_only_conversational_actions() {
     std::fs::create_dir(&home).unwrap();
     let spec = serde_json::json!({
         "agent_id": id,
-        "goal": {"statement": "Définis un hexagone en une phrase."},
+        "goal": {"statement": statement},
         "model_id": "local:qwen-test"
     });
     let spec_path = home.join("spec.json");
