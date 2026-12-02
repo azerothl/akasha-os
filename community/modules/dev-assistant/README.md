@@ -6,11 +6,27 @@
 ## Akasha Brain pilot
 
 Configure the trusted Brain installation as `akasha_brain` in
-`var/mcp/servers.yaml`, with the command and argument list from the
-[shared Windows pilot](https://github.com/azerothl/akasha-brain/blob/main/docs/mcp-host-pilot.md).
-The YAML profile uses the top-level `servers` key, with the same `command` and
-`args` values shown in the Brain guide. The configured project must exactly
-match the bound workspace.
+`var/mcp/brain-pilot.yaml`, using absolute paths for your installation.
+The configured project must exactly match the bound workspace. Use this file
+for the scoped profile so its tools are available through Dev Assistant only.
+
+```yaml
+servers:
+  akasha_brain:
+    command: C:/apps/akasha-brain/.venv/Scripts/python.exe
+    args:
+      - C:/apps/akasha-brain/scripts/akasha-mcp.py
+      - --host-pilot
+      - --project
+      - C:/pilot/project
+      - --runs
+      - C:/pilot/proposals
+      - --python-runtime
+      - C:/apps/akasha-brain/python-portable
+```
+
+See the [shared Windows pilot](https://github.com/azerothl/akasha-brain/blob/main/docs/mcp-host-pilot.md)
+for Windows Sandbox prerequisites and the disposable project.
 
 Add `mcp.use:akasha_brain` and the workspace's exact `fs.read:/host/<id>/**`
 capability to the locally packaged module and approve them through the ordinary
