@@ -364,29 +364,25 @@ async fn main() {
     inherit_session_model(&bus, &mut spec).await;
     inherit_device_vision_model(&bus, &mut spec).await;
 
-    let canvas_exported: Vec<String> = bus
-        .call::<(), Vec<ModuleInfo>>("module.list", &(), vec![])
-        .await
-        .map(|list| canvas_tools_from_module_list(&list))
-        .unwrap_or_default();
-    restrict_canvas_tools(&mut spec.tools, &canvas_exported);
-    let _ = persist::write_spec(&spec);
-
     let mut definition_only =
         !restore && plain_native_goal(&spec) && is_brief_definition(&spec.goal.statement);
 
     // Skills + tools + MCP + modules installés (catalogue dynamique)
     let mut skill_docs = load_skills(&spec.skills);
-    let module_list = bus
-        .call::<(), Vec<ModuleInfo>>("module.list", &(), vec![])
-        .await
-        .unwrap_or_default();
-    let installed_modules = active_module_names(&module_list);
-    let tool_ids = merge_skill_tools_for_modules(&spec.tools, &skill_docs, &installed_modules);
+    let (mut tool_ids, canvas_exported) = if definition_only {
+        (Vec::new(), Vec::new())
+    } else {
+        resolve_installed_tool_ids(&bus, &mut spec, &skill_docs).await
+    };
+    let _ = persist::write_spec(&spec);
     let mcp_secrets = load_mcp_secrets(&agent_id);
     let (mut mcp_sessions, mcp_tools) =
         open_mcp_tools_guarded(&spec.mcp_servers, &mcp_secrets, &bus).await;
-    let mut module_tools = discover_module_tools(&bus).await;
+    let mut module_tools = if definition_only {
+        Vec::new()
+    } else {
+        discover_module_tools(&bus).await
+    };
     module_tools.extend(mcp_tools.clone());
     let mut tools = select_tools_mode(&tool_ids, &module_tools, deep);
     strip_canvas_blocked_runtime_tools(&mut tools, &spec.tools);
@@ -663,6 +659,10 @@ async fn main() {
 
         if let Some(d) = pending_steer.take() {
             if std::mem::take(&mut definition_only) {
+                tool_ids = resolve_installed_tool_ids(&bus, &mut spec, &skill_docs)
+                    .await
+                    .0;
+                module_tools = discover_module_tools(&bus).await;
                 tools = select_tools_mode(&tool_ids, &module_tools, deep);
                 install_system_prompt(&bus, &shared, &spec, &skill_docs, &tools).await;
             }
@@ -924,18 +924,17 @@ async fn main() {
 
         let step_t0 = Instant::now();
         let infer_t0 = Instant::now();
-        // Refresh callable module tools after install/uninstall.
-        module_tools = discover_module_tools(&bus).await;
-        module_tools.extend(mcp_tools.clone());
-        tools = select_tools_mode(
-            &tool_ids,
-            &module_tools,
-            spec.cognitive_mode.is_deep_thinking(),
-        );
-        strip_canvas_blocked_runtime_tools(&mut tools, &spec.tools);
-        strip_illust_blocked_runtime_tools(&mut tools, &spec.tools);
-        if definition_only {
-            retain_definition_tools(&mut tools);
+        if !definition_only {
+            // Refresh callable module tools after install/uninstall.
+            module_tools = discover_module_tools(&bus).await;
+            module_tools.extend(mcp_tools.clone());
+            tools = select_tools_mode(
+                &tool_ids,
+                &module_tools,
+                spec.cognitive_mode.is_deep_thinking(),
+            );
+            strip_canvas_blocked_runtime_tools(&mut tools, &spec.tools);
+            strip_illust_blocked_runtime_tools(&mut tools, &spec.tools);
         }
         if shared.prompt_policy_dirty.swap(false, Ordering::SeqCst) {
             if definition_only {
@@ -5277,6 +5276,21 @@ fn native_definitions_allowed_by_policy(
     } else {
         chat_template_tool_definitions(&allowed)
     }
+}
+
+async fn resolve_installed_tool_ids(
+    bus: &BusClient,
+    spec: &mut AgentSpec,
+    skills: &[SkillDoc],
+) -> (Vec<String>, Vec<String>) {
+    let modules = bus
+        .call::<(), Vec<ModuleInfo>>("module.list", &(), vec![])
+        .await
+        .unwrap_or_default();
+    let canvas_tools = canvas_tools_from_module_list(&modules);
+    restrict_canvas_tools(&mut spec.tools, &canvas_tools);
+    let tool_ids = merge_skill_tools_for_modules(&spec.tools, skills, &active_module_names(&modules));
+    (tool_ids, canvas_tools)
 }
 
 async fn install_definition_prompt(shared: &Shared) {
