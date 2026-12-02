@@ -1,6 +1,7 @@
 use aos_agent::{intents, ReportPayload};
 use aos_ipc::{BusClient, BusService, Status};
 use aos_proto::{AgentOutputEvent, AgentState, InferRequest, TokenEvent};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
@@ -18,6 +19,17 @@ async fn assert_definition_uses_one_inference(statement: &str) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let mut service = BusService::new("definition-test");
+    let module_calls = Arc::new(AtomicUsize::new(0));
+    let observed_modules = module_calls.clone();
+    service.on("module.list", move |ctx| {
+        let observed_modules = observed_modules.clone();
+        async move {
+            observed_modules.fetch_add(1, Ordering::Relaxed);
+            ctx.respond(Status::Ok, &Vec::<aos_proto::ModuleInfo>::new())
+                .await
+                .unwrap();
+        }
+    });
     let captured = events.clone();
     service.on(intents::REPORT, move |ctx| {
         let captured = captured.clone();
@@ -61,6 +73,7 @@ async fn assert_definition_uses_one_inference(statement: &str) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !bus.lookup("model.infer").await.unwrap()
             || !bus.lookup(intents::REPORT).await.unwrap()
+            || !bus.lookup("module.list").await.unwrap()
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -95,6 +108,7 @@ async fn assert_definition_uses_one_inference(statement: &str) {
         .unwrap();
     assert!(status.success());
 
+    assert_eq!(module_calls.load(Ordering::Relaxed), 0);
     let calls = calls.lock().await;
     assert_eq!(calls.len(), 1);
     assert!(calls[0].tools.is_empty());
