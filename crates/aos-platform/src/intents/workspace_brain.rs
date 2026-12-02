@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
 
 const SERVER: &str = "akasha_brain";
+// Keep this profile out of the MCP server catalogue exposed to agents.
+const PROFILE_PATH: &str = "var/mcp/brain-pilot.yaml";
 const CAPABILITY: &str = "mcp.use:akasha_brain";
 
 pub(crate) struct Session {
@@ -73,14 +75,12 @@ pub async fn dispatch(
             return Err(format!("required capability: {cap}"));
         }
     }
-    let Some(config) = load_servers_config(Path::new("var/mcp/servers.yaml"))
+    let Some(config) = load_servers_config(Path::new(PROFILE_PATH))
         .servers
         .remove(SERVER)
     else {
         sub.brain_mcp.lock().await.take();
-        return Err(
-            "Brain pilot is disabled. Configure akasha_brain in var/mcp/servers.yaml.".into(),
-        );
+        return Err(format!("Brain pilot is disabled. Configure {SERVER} in {PROFILE_PATH}."));
     };
     check_profile(&config, &root)?;
 
