@@ -2510,11 +2510,11 @@ async fn infer_turn(
         .model_id
         .as_deref()
         .is_some_and(|id| id.starts_with("provider:"));
-    let native_tools = if !is_provider && !tools.iter().all(is_conversational_action) {
-        let policy = shared.policy.lock().await.clone();
-        chat_template_tool_definitions(&tools_allowed_by_policy(tools, &policy))
-    } else {
+    let native_tools = if is_provider {
         Vec::new()
+    } else {
+        let policy = shared.policy.lock().await;
+        native_definitions_allowed_by_policy(tools, &policy)
     };
     let req = InferRequest {
         model_id: spec.model_id.clone(),
@@ -5267,6 +5267,18 @@ fn tools_allowed_by_policy(tools: &[ToolDesc], policy: &aos_proto::AgentPolicy) 
         .collect()
 }
 
+fn native_definitions_allowed_by_policy(
+    tools: &[ToolDesc],
+    policy: &aos_proto::AgentPolicy,
+) -> Vec<serde_json::Value> {
+    let allowed = tools_allowed_by_policy(tools, policy);
+    if allowed.iter().all(is_conversational_action) {
+        Vec::new()
+    } else {
+        chat_template_tool_definitions(&allowed)
+    }
+}
+
 async fn install_definition_prompt(shared: &Shared) {
     set_system_prompt(shared, BRIEF_DEFINITION_INSTRUCTION.into()).await;
 }
@@ -6664,6 +6676,27 @@ mod tests {
         ] {
             assert!(!super::is_brief_definition(request), "{request}");
         }
+    }
+
+    #[test]
+    fn native_schemas_follow_the_effective_tool_policy() {
+        use super::*;
+
+        let catalog = select_tools(&["web.search".into()], &[]);
+        let tools: Vec<_> = catalog
+            .into_iter()
+            .filter(|tool| is_conversational_action(tool) || tool.name == "web.search")
+            .collect();
+        let online = aos_proto::AgentPolicy::default();
+        assert!(native_definitions_allowed_by_policy(&tools, &online)
+            .iter()
+            .any(|tool| tool["function"]["name"] == "web.search"));
+
+        let offline = aos_proto::AgentPolicy {
+            net: aos_proto::AgentNetPolicy::Deny,
+            ..Default::default()
+        };
+        assert!(native_definitions_allowed_by_policy(&tools, &offline).is_empty());
     }
 
     #[tokio::test]
