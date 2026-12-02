@@ -1,11 +1,32 @@
 name: dev-assistant
-version: 0.5.0
+version: 0.5.1
 hash: "ci"
 permissions:
   # Bind first. Declare chosen /host/<id>/** caps in the local source manifest,
   # then repackage/update with explicit cap review. No ambient host grants.
   required_caps: []
 tools:
+  - name: dev-assistant.brain_prepare
+    description: Test a replacement in the configured Brain sandbox and return a proposal ID
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        root: { type: string, description: Bound workspace ID }
+        target: { type: string, description: Relative file to update }
+        test: { type: string, description: Relative Python validation file }
+        replacement: { type: string, maxLength: 65536 }
+        inputs: { type: string, description: Optional additional relative paths, one per line }
+      required: [root, target, test, replacement]
+  - name: dev-assistant.brain_status
+    description: Read a Brain proposal verdict, diff and review path
+    input_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        root: { type: string, description: Bound workspace ID }
+        proposal_id: { type: string }
+      required: [root, proposal_id]
   - name: dev-assistant.bind
     description: Bind an absolute host folder as /host/<id> (returns caps to review)
     input_schema:

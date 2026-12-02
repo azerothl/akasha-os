@@ -1,7 +1,27 @@
 # Dev Assistant (reference module)
 
 **License:** MIT (community tree)  
-**Version:** 0.5.0 — host API 5, DeclUI contract 2, ext-rt 1.1.0.
+**Version:** 0.5.1 - host API 5, DeclUI contract 2, ext-rt 1.1.0.
+
+## Akasha Brain pilot
+
+Configure the trusted Brain installation as `akasha_brain` in
+`var/mcp/servers.yaml`, with the command and argument list from the
+[shared Windows pilot](https://github.com/azerothl/akasha-brain/blob/main/docs/mcp-host-pilot.md).
+The YAML profile uses the top-level `servers` key, with the same `command` and
+`args` values shown in the Brain guide. The configured project must exactly
+match the bound workspace.
+
+Add `mcp.use:akasha_brain` and the workspace's exact `fs.read:/host/<id>/**`
+capability to the locally packaged module and approve them through the ordinary
+capability review. Follow the existing host MCP network mode policy. Remove
+the profile or revoke the capability to disable the connector.
+
+In Dev Assistant, enter relative target and test paths. Put each extra test
+input on its own line. Keep the proposal ID from **Test in Brain**, then use
+**Refresh the Brain proposal** with the same workspace to review the verdict
+and diff. Open the reported proposal path in **Project Proposal** in the
+standalone Brain desktop to approve it.
 
 Optional script module for bound host projects. It is not installed by default.
 Copy to `var/modules/src/dev-assistant/`, package with the rebuilt host/runtime,

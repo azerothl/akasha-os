@@ -6,6 +6,9 @@
     "fallback": "en",
     "en": {
       "tab_dev_assistant": "Dev Assistant",
+      "brain_help": "Test a change with the configured Windows Brain sandbox. Review and apply the proposal in the Brain desktop.",
+      "brain_prepare": "Test in Brain",
+      "brain_status": "Refresh the Brain proposal",
       "bind_heading": "Bind host project",
       "bind_path_hint": "Absolute folder path",
       "bind_submit": "Bind workspace",
@@ -73,6 +76,9 @@
     },
     "fr": {
       "tab_dev_assistant": "Assistant dev",
+      "brain_help": "Testez une modification dans le bac Windows de Brain. Examinez et appliquez la proposition dans le bureau Brain.",
+      "brain_prepare": "Tester dans Brain",
+      "brain_status": "Actualiser la proposition Brain",
       "bind_heading": "Lier un projet hôte",
       "bind_path_hint": "Chemin absolu du dossier",
       "bind_submit": "Lier le workspace",
@@ -911,6 +917,90 @@
       {
         "kind": "stat_row",
         "bind": "dev-assistant.refactor_undo"
+      },
+      {
+        "kind": "heading",
+        "label": "Akasha Brain"
+      },
+      {
+        "kind": "text",
+        "label_key": "brain_help"
+      },
+      {
+        "kind": "form",
+        "tool": "dev-assistant.brain_prepare",
+        "label_key": "brain_prepare",
+        "args": {
+          "type": "object",
+          "properties": {
+            "root": {
+              "type": "string"
+            },
+            "target": {
+              "type": "string"
+            },
+            "test": {
+              "type": "string"
+            },
+            "replacement": {
+              "type": "string",
+              "format": "textarea"
+            },
+            "inputs": {
+              "type": "string",
+              "format": "textarea"
+            }
+          },
+          "required": [
+            "root",
+            "target",
+            "test",
+            "replacement"
+          ]
+        }
+      },
+      {
+        "kind": "stat_row",
+        "bind": "dev-assistant.brain_prepare"
+      },
+      {
+        "kind": "form",
+        "tool": "dev-assistant.brain_status",
+        "label_key": "brain_status",
+        "args": {
+          "type": "object",
+          "properties": {
+            "root": {
+              "type": "string"
+            },
+            "proposal_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "root",
+            "proposal_id"
+          ]
+        }
+      },
+      {
+        "kind": "stat_row",
+        "bind": "dev-assistant.brain_status",
+        "items": [
+          "proposal_id",
+          "status",
+          "file",
+          "test",
+          "validation",
+          "error",
+          "proposal_path",
+          "diff_sha256"
+        ]
+      },
+      {
+        "kind": "diff_view",
+        "bind": "dev-assistant.brain_status",
+        "source": "verified_diff"
       }
     ]
   },
