@@ -2,6 +2,21 @@
 # Packaged via module.package → handlers.json for ext-rt.
 # Final step result is returned to the host (no stringifying return maps).
 tools:
+  dev-assistant.brain_prepare:
+    steps:
+      - service: brain.prepare
+        args:
+          root: {$arg: root}
+          target: {$arg: target}
+          test: {$arg: test}
+          replacement: {$arg: replacement}
+          inputs: "{{args.inputs}}"
+  dev-assistant.brain_status:
+    steps:
+      - service: brain.status
+        args:
+          root: {$arg: root}
+          proposal_id: {$arg: proposal_id}
   dev-assistant.bind:
     steps:
       - service: workspace.bind
