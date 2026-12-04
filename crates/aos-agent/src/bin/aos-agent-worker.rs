@@ -387,13 +387,7 @@ async fn main() {
     let mut tools = select_tools_mode(&tool_ids, &module_tools, deep);
     strip_canvas_blocked_runtime_tools(&mut tools, &spec.tools);
     strip_illust_blocked_runtime_tools(&mut tools, &spec.tools);
-    // Enrich caps from tools if create didn't set them all
-    let derived = caps_for_tools(&tools, &spec.mcp_servers);
-    for c in derived {
-        if !spec.caps.contains(&c) {
-            spec.caps.push(c);
-        }
-    }
+    derive_tool_caps(&mut spec, &tools);
 
     if definition_only {
         retain_definition_tools(&mut tools);
@@ -663,7 +657,12 @@ async fn main() {
                     .await
                     .0;
                 module_tools = discover_module_tools(&bus).await;
+                module_tools.extend(mcp_tools.clone());
                 tools = select_tools_mode(&tool_ids, &module_tools, deep);
+                strip_canvas_blocked_runtime_tools(&mut tools, &spec.tools);
+                strip_illust_blocked_runtime_tools(&mut tools, &spec.tools);
+                derive_tool_caps(&mut spec, &tools);
+                let _ = persist::write_spec(&spec);
                 install_system_prompt(&bus, &shared, &spec, &skill_docs, &tools).await;
             }
             shared.state.lock().await.push_user(&format!("[steer] {d}"));
@@ -747,6 +746,10 @@ async fn main() {
         // Non-blocking drain of steer / child-done while running
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
+                WorkerCmd::Steer(d) if definition_only => {
+                    pending_steer = Some(d);
+                    break;
+                }
                 WorkerCmd::Steer(d) => {
                     shared.state.lock().await.push_user(&format!("[steer] {d}"));
                     maybe_enable_document_delivery(
@@ -769,6 +772,9 @@ async fn main() {
                 }
                 WorkerCmd::Resume | WorkerCmd::ActDecision { .. } => {}
             }
+        }
+        if pending_steer.is_some() {
+            continue;
         }
         drain_child_finished_into_memory(&bus, &agent_id, &shared).await;
 
@@ -2585,7 +2591,10 @@ async fn infer_turn(
                     .await;
                     match cmd_rx.recv().await {
                         Some(WorkerCmd::Resume) => return InferOutcome::Aborted,
-                        Some(WorkerCmd::Steer(d)) => return InferOutcome::Steer(d),
+                    Some(WorkerCmd::Steer(d)) => {
+                        shared.paused.store(false, Ordering::SeqCst);
+                        return InferOutcome::Steer(d);
+                    }
                         Some(WorkerCmd::ActDecision { .. }) => return InferOutcome::Aborted,
                         Some(WorkerCmd::ChildFinished {
                             child_id,
@@ -5275,6 +5284,14 @@ fn native_definitions_allowed_by_policy(
         Vec::new()
     } else {
         chat_template_tool_definitions(&allowed)
+    }
+}
+
+fn derive_tool_caps(spec: &mut AgentSpec, tools: &[ToolDesc]) {
+    for cap in caps_for_tools(tools, &spec.mcp_servers) {
+        if !spec.caps.contains(&cap) {
+            spec.caps.push(cap);
+        }
     }
 }
 
