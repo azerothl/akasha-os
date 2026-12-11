@@ -263,6 +263,18 @@ impl HarnessTurnResult {
     }
 }
 
+const REPOSITORY_CONVENTIONS: &str = "\
+For repository changes, read the relevant repository guidance and inspect the existing implementation and tests before editing. \
+If repository guidance conflicts with an established convention, follow the convention shown by the implementation and tests. \
+If the user explicitly approved a migration or target state, follow that target and explain the choice. \
+Keep the user's instructions, permissions and safety boundaries in force. Leave unrelated code and documentation alone. \
+When you find a discrepancy, begin your final report with a Repository decisions section identifying the guidance path, \
+the code or test evidence, the source followed and the reason. That section is retained in the task trace.";
+
+fn repository_prompt(prompt: &str) -> String {
+    format!("{REPOSITORY_CONVENTIONS}\n\nTask request:\n{prompt}")
+}
+
 /// Spawn one fixed-argv turn. When `cancel` flips true, the child is killed.
 pub async fn run_turn(
     kind: HarnessKind,
@@ -283,10 +295,11 @@ pub async fn run_turn(
     }
     let bin = find_harness_binary(kind)?;
     let cwd = resolve_cwd(cwd_raw)?;
+    let prompt = repository_prompt(prompt);
     let argv = if resume {
-        kind.continue_argv(prompt)
+        kind.continue_argv(&prompt)
     } else {
-        kind.argv(prompt)
+        kind.argv(&prompt)
     };
     let timeout_sec = timeout_sec.clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
 
@@ -392,6 +405,43 @@ pub fn default_turn_timeout_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_prompts_preserve_repository_evidence_and_explicit_migrations() {
+        let cases = [
+            ("Fix parser without migrating", "follow the convention"),
+            (
+                "Migrate the parser to the approved wire format",
+                "follow that target",
+            ),
+        ];
+        for (request, decision) in cases {
+            let prompt = repository_prompt(request);
+            assert!(prompt.contains(decision));
+            assert!(prompt.contains("guidance path"));
+            assert!(prompt.contains("code or test evidence"));
+            assert!(prompt.contains("permissions and safety boundaries"));
+            assert!(prompt.ends_with(request));
+            for harness in [HarnessKind::Codex, HarnessKind::Claude, HarnessKind::Grok] {
+                assert_eq!(
+                    harness
+                        .argv(&prompt)
+                        .iter()
+                        .filter(|arg| *arg == &prompt)
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    harness
+                        .continue_argv(&prompt)
+                        .iter()
+                        .filter(|arg| *arg == &prompt)
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
 
     #[test]
     fn parse_allowlist_and_aliases() {
