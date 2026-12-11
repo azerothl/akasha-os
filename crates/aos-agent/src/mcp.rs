@@ -16,7 +16,7 @@ pub struct McpServersFile {
     pub servers: HashMap<String, McpServerConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct McpServerConfig {
     pub command: String,
     #[serde(default)]
@@ -127,7 +127,7 @@ impl Drop for McpSession {
 }
 
 impl McpSession {
-    fn watch_policy(&mut self, bus: std::sync::Arc<aos_ipc::BusClient>) {
+    pub fn watch_policy(&mut self, bus: std::sync::Arc<aos_ipc::BusClient>) {
         let group = self.group.clone();
         self.policy_watch = Some(tokio::spawn(async move {
             loop {
