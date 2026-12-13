@@ -24,8 +24,16 @@ def exercise(process, negative, cycles):
 
     def expect(command, *required, echo=True):
         if command is not None:
-            process.stdin.write(command.encode("ascii") + b"\r")
-            process.stdin.flush()
+            if sys.platform == "win32":
+                # QEMU's Windows stdio backend can lose a burst of input or
+                # buffer a final CR. Emulate keystrokes, including Enter.
+                for octet in command.encode("ascii") + b"\r\n":
+                    process.stdin.write(bytes([octet]))
+                    process.stdin.flush()
+                    time.sleep(0.01)
+            else:
+                process.stdin.write(command.encode("ascii") + b"\r")
+                process.stdin.flush()
         data = bytearray()
         deadline = time.monotonic() + 15
         while not data.endswith(b"aos> "):
