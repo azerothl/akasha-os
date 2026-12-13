@@ -16,7 +16,8 @@ CPU) and macOS Apple Silicon; a seL4 bare-metal track is separate.
   <img src="branding/logo/tracks.svg" width="480" alt="MEMORY, CAPS, GPU, AGENTS">
 </p>
 
-> This is **not** a bootable OS image yet. Preview 0.19.0 is an installable host
+> The [interactive seL4 guest](vm/sel4/AGENT.md) boots in QEMU and runs a bounded
+> reconciliation task with operator approval. Preview 0.19.0 is a separate host
 > app for testers (Windows/Linux/Mac Apple Silicon; NVIDIA optional on Win/Linux
 > via CPU path in the same zip).
 

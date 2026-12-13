@@ -41,7 +41,19 @@ CFLAGS := -nostdlib -ffreestanding -g -O2 -Wall -Wno-unused-function -Werror -I$
 LDFLAGS := -L$(BOARD_DIR)/lib --gc-sections
 LIBS := -lmicrokit -Tmicrokit.ld
 
-IMAGES := capkd.elf bus.elf gate.elf auditd.elf dev.elf
+ifeq ($(PROFILE),agent)
+  IMAGES := capkd.elf bus.elf ledger.elf agent.elf console.elf
+  SYSTEM := agent.system
+  CFLAGS += -ffile-prefix-map=$(MICROKIT_SDK)=/microkit
+  ifeq ($(NEGATIVE_CONTROL),1)
+    $(BUILD_DIR)/agent.o: CFLAGS += -DAOS_TEST_WRONG_TOTAL
+  endif
+  $(BUILD_DIR)/ledger.o $(BUILD_DIR)/agent.o $(BUILD_DIR)/console.o: job.h
+else
+  IMAGES := capkd.elf bus.elf gate.elf auditd.elf dev.elf
+  SYSTEM := aos.system
+endif
+.DEFAULT_GOAL := all
 IMAGE_FILE = $(BUILD_DIR)/loader.img
 REPORT_FILE = $(BUILD_DIR)/report.txt
 
@@ -53,17 +65,11 @@ $(BUILD_DIR)/%.o: %.c abi.h aos_cap.h hw.h virtio.h Makefile
 $(BUILD_DIR)/capkd.elf: $(BUILD_DIR)/capkd.o $(RUST_LIB)
 	$(LD) $(LDFLAGS) $(BUILD_DIR)/capkd.o $(RUST_LIB) $(LIBS) -o $@
 
-$(BUILD_DIR)/bus.elf: $(BUILD_DIR)/bus.o
-	$(LD) $(LDFLAGS) $^ $(LIBS) -o $@
-
-$(BUILD_DIR)/gate.elf: $(BUILD_DIR)/gate.o
-	$(LD) $(LDFLAGS) $^ $(LIBS) -o $@
-
-$(BUILD_DIR)/auditd.elf: $(BUILD_DIR)/auditd.o
+$(BUILD_DIR)/%.elf: $(BUILD_DIR)/%.o
 	$(LD) $(LDFLAGS) $^ $(LIBS) -o $@
 
 $(BUILD_DIR)/dev.elf: $(BUILD_DIR)/dev.o $(BUILD_DIR)/virtio.o
 	$(LD) $(LDFLAGS) $^ $(LIBS) -o $@
 
-$(IMAGE_FILE) $(REPORT_FILE): $(addprefix $(BUILD_DIR)/, $(IMAGES)) aos.system
-	$(MICROKIT_TOOL) aos.system --search-path $(BUILD_DIR) --board $(MICROKIT_BOARD) --config $(MICROKIT_CONFIG) -o $(IMAGE_FILE) -r $(REPORT_FILE)
+$(IMAGE_FILE) $(REPORT_FILE): $(addprefix $(BUILD_DIR)/, $(IMAGES)) $(SYSTEM)
+	$(MICROKIT_TOOL) $(SYSTEM) --search-path $(BUILD_DIR) --board $(MICROKIT_BOARD) --config $(MICROKIT_CONFIG) -o $(IMAGE_FILE) -r $(REPORT_FILE)
