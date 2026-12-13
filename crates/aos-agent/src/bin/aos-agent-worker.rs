@@ -6107,18 +6107,26 @@ async fn verify_goal(bus: &BusClient, shared: &Shared, spec: &AgentSpec, summary
         routing: None,
     };
     let mut text = String::new();
+    let mut done = false;
     if let Ok(mut rx) = bus
         .call_stream::<InferRequest, TokenEvent>("model.infer", &req, vec![])
         .await
     {
+        // Drain through the IPC end status: an error can follow the last token or Done.
         while let Some(ev) = rx.recv().await {
-            if let Ok(TokenEvent::Delta { text: t }) = ev {
-                text.push_str(&t);
+            match ev {
+                Ok(TokenEvent::Started { .. } | TokenEvent::Queued { .. }) if !done => {}
+                Ok(TokenEvent::Delta { text: t }) if !done => text.push_str(&t),
+                Ok(TokenEvent::Done { .. }) if !done => done = true,
+                _ => {
+                    done = false;
+                    break;
+                }
             }
         }
     }
-    let upper = text.to_uppercase();
-    let ok = upper.contains("YES") || upper.contains("OUI");
+    let answer = text.trim();
+    let ok = done && (answer.eq_ignore_ascii_case("YES") || answer.eq_ignore_ascii_case("OUI"));
     shared.state.lock().await.push_tool(
         "verify",
         &format!("verdict={} raw={}", ok, truncate(&text, 40)),

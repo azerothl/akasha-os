@@ -1,14 +1,53 @@
 use aos_agent::{intents, ReportPayload};
 use aos_ipc::{BusClient, BusService, Status};
-use aos_proto::{AgentOutputEvent, AgentState, TokenEvent};
+use aos_proto::{AgentOutputEvent, AgentState, InferRequest, TokenEvent};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Case {
+    Refused,
+    Accepted,
+    Contradictory,
+    Interrupted,
+    MissingDone,
+    FailedStream,
+}
+
+#[tokio::test]
+async fn worker_completes_after_plan_edit_check_and_positive_verdict() {
+    run_worker(Case::Accepted).await;
+}
+
+#[tokio::test]
+async fn worker_rejects_contradictory_verdict() {
+    run_worker(Case::Contradictory).await;
+}
+
+#[tokio::test]
+async fn worker_rejects_interrupted_verdict() {
+    run_worker(Case::Interrupted).await;
+}
+
+#[tokio::test]
+async fn worker_rejects_unfinished_verdict() {
+    run_worker(Case::MissingDone).await;
+}
+
+#[tokio::test]
+async fn worker_rejects_failed_verdict_stream() {
+    run_worker(Case::FailedStream).await;
+}
+
 #[tokio::test]
 async fn worker_reports_failure_when_a_workspace_check_is_refused() {
+    run_worker(Case::Refused).await;
+}
+
+async fn run_worker(case: Case) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let broker = tokio::spawn(aos_ipc::broker::serve(listener));
@@ -32,7 +71,11 @@ async fn worker_reports_failure_when_a_workspace_check_is_refused() {
         ),
         (
             "process.run",
-            json!({"ok":false,"error":"confirmation denied"}),
+            if case == Case::Refused {
+                json!({"ok":false,"error":"confirmation denied"})
+            } else {
+                json!({"ok":true,"exit_code":0})
+            },
         ),
     ] {
         service.on(name, move |ctx| {
@@ -41,20 +84,48 @@ async fn worker_reports_failure_when_a_workspace_check_is_refused() {
         });
     }
     let calls = Arc::new(AtomicUsize::new(0));
+    let verdicts = Arc::new(AtomicUsize::new(0));
+    let observed_verdicts = verdicts.clone();
     service.on("model.infer", move |ctx| {
         let calls = calls.clone();
+        let verdicts = observed_verdicts.clone();
         async move {
-            let response = match calls.fetch_add(1, Ordering::SeqCst) {
-                0 => json!({"complexity":"simple","needs_plan":false,"reason":"sequential edit"}),
-                1 => json!({"action":"fs.apply_patch","args":{"hunks":[{"path":"/host/demo/main.rs","diff":"// fixture update","replace_all":true}]}}),
-                2 => json!({"action":"process.run","args":{"root":"demo","task":"verify"}}),
-                3 => json!({"action":"goal.complete","args":{"summary":"Verified"}}),
-                _ => json!({"action":"goal.fail","args":{"reason":"Verification refused"}}),
+            let req: InferRequest = ctx.payload().unwrap();
+            let judge = req.messages.iter()
+                .any(|m| m.content.contains("Critères: Verify the edit"));
+            let text = if judge {
+                verdicts.fetch_add(1, Ordering::SeqCst);
+                match case {
+                    Case::Contradictory => "NO, not YES",
+                    _ => " YES ",
+                }.to_owned()
+            } else if req.messages.first().is_some_and(|m| m.content.starts_with("Tu es un critique.")) {
+                "Check the task outcome before concluding.".to_owned()
+            } else {
+                let response = match calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => json!({"complexity":"complex","needs_plan":true,"reason":"sequential edit"}),
+                    1 => json!({"action":"plan.update","args":{"nodes":[{"id":"edit","title":"Apply the fixture edit","status":"Pending"},{"id":"check","title":"Run verify","status":"Pending"}]}}),
+                    2 => json!({"action":"fs.apply_patch","args":{"hunks":[{"path":"/host/demo/main.rs","diff":"// fixture update","replace_all":true}]}}),
+                    3 => json!({"action":"process.run","args":{"root":"demo","task":"verify"}}),
+                    4 => json!({"action":"goal.complete","args":{"summary":"Verified"}}),
+                    _ => json!({"action":"goal.fail","args":{"reason":"Verification refused"}}),
+                };
+                response.to_string()
             };
             let stream = ctx.open_stream();
-            stream.send(&TokenEvent::Delta { text: response.to_string() }).await.unwrap();
-            stream.send(&TokenEvent::Done { prompt_tokens:30,generated_tokens:20,ttft_ms:1.0,tok_s:100.0 }).await.unwrap();
-            stream.finish(Status::Ok).await.unwrap();
+            stream.send(&TokenEvent::Delta { text }).await.unwrap();
+            if judge && case == Case::Interrupted {
+                stream.send(&TokenEvent::Error { message:"fixture interruption".into() }).await.unwrap();
+            }
+            if !(judge && case == Case::MissingDone) {
+                stream.send(&TokenEvent::Done { prompt_tokens:30,generated_tokens:20,ttft_ms:1.0,tok_s:100.0 }).await.unwrap();
+            }
+            let status = if judge && case == Case::FailedStream {
+                Status::InternalError
+            } else {
+                Status::Ok
+            };
+            stream.finish(status).await.unwrap();
         }
     });
     let service_address = address.clone();
@@ -84,14 +155,14 @@ async fn worker_reports_failure_when_a_workspace_check_is_refused() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let home = std::env::temp_dir().join(format!("aos-workspace-verification-{stamp}"));
+    let home = std::env::temp_dir().join(format!("aos-workspace-verification-{case:?}-{stamp}"));
     std::fs::create_dir(&home).unwrap();
     let spec = json!({
         "agent_id":id,
-        "goal":{"statement":"Modify the linked demo project and run its verify task.","max_steps":9,"timeout_secs":20},
+        "goal":{"statement":"Modify the linked demo project and run its verify task.","success_criteria":["Verify the edit"],"max_steps":9,"timeout_secs":20},
         "model_id":"local:test",
         "caps":["fs.write:/host/demo/**","process.run:/host/demo/**"],
-        "tools":["fs.apply_patch","process.run"],
+        "tools":["plan.update","fs.apply_patch","process.run"],
         "policy":{"fs_write":true,"net":"allow"}
     });
     let spec_path = home.join("spec.json");
@@ -111,15 +182,41 @@ async fn worker_reports_failure_when_a_workspace_check_is_refused() {
     assert!(status.success());
 
     let events = events.lock().await;
-    assert!(events
-        .iter()
-        .any(|event| matches!(event, AgentOutputEvent::Step(step)
+    assert!(events.iter().any(|event| matches!(event, AgentOutputEvent::Step(step)
+        if step.action == "plan.update" && step.tool_result.contains("Exécute maintenant cette étape") && step.tool_result.contains("Apply the fixture edit"))), "{events:?}");
+    for action in ["fs.apply_patch", "process.run"] {
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, AgentOutputEvent::Step(step) if step.action == action)));
+    }
+    assert_eq!(
+        verdicts.load(Ordering::SeqCst),
+        usize::from(case != Case::Refused),
+        "{events:?}"
+    );
+    if case == Case::Refused {
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, AgentOutputEvent::Step(step)
         if step.action == "goal.complete" && step.tool_result.contains("verify sur /host/demo"))));
+    }
+    let accepted = case == Case::Accepted;
+    assert_eq!(
+        events.iter().any(
+            |event| matches!(event,AgentOutputEvent::Log{line} if line=="goal.complete : Verified")
+        ),
+        accepted
+    );
+    let expected = if accepted {
+        AgentState::Done
+    } else {
+        AgentState::Failed
+    };
     assert!(matches!(
         events.last(),
         Some(AgentOutputEvent::StateChanged {
-            state: AgentState::Failed
-        })
+            state
+        }) if *state == expected
     ));
     service.abort();
     broker.abort();
