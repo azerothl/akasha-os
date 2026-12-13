@@ -2,6 +2,9 @@
 
 **Language:** English | [Français](../../docs/fr/vm-sel4-README.md)
 
+For the **interactive agent** (goal, verification, operator decision and revocation),
+see [AGENT.md](AGENT.md). The hardware and capability gate below is a separate image.
+
 ## Goal
 
 Boot **seL4** (Microkit) under QEMU `virt` aarch64, **without GPU**, and
