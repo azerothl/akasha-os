@@ -6,16 +6,33 @@ use serde::{Deserialize, Serialize};
 pub const BRIEF_DEFINITION_INSTRUCTION: &str =
     "Réponds en une seule phrase. Donne la définition minimale et suffisante. Par exemple, un quadrilatère est un polygone à quatre côtés, quelle que soit la longueur de ses côtés. Si le terme dénote une classe, utilise seulement les conditions nécessaires, valables pour chaque membre.";
 
-/// Recognize an explicit one-sentence definition of a single standalone term.
+/// Recognize short requests for a single standalone definition.
 pub fn is_brief_definition(statement: &str) -> bool {
-    let normalized = statement.trim().trim_end_matches(['.', '?']).to_lowercase();
-    let term = normalized
+    let normalized = statement.trim().to_lowercase().replace('’', "'");
+    let text = normalized.trim_end_matches(['.', '?']).trim_end();
+    let term = text
         .strip_prefix("définis ")
         .and_then(|query| query.strip_suffix(" en une phrase"))
         .or_else(|| {
-            normalized
-                .strip_prefix("define ")
+            text.strip_prefix("define ")
                 .and_then(|query| query.strip_suffix(" in one sentence"))
+        })
+        .or_else(|| {
+            if !normalized.ends_with('?') {
+                return None;
+            }
+            [
+                "qu'est-ce qu'un ",
+                "qu'est-ce qu'une ",
+                "c'est quoi un ",
+                "c'est quoi une ",
+                "what is a ",
+                "what is an ",
+                "what's a ",
+                "what's an ",
+            ]
+            .into_iter()
+            .find_map(|prefix| text.strip_prefix(prefix))
         });
     term.is_some_and(|term| {
         let term = ["un ", "une ", "le ", "la ", "a ", "an ", "the "]
@@ -170,6 +187,26 @@ fn extract_json(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_standalone_definition_questions_without_claiming_contextual_work() {
+        for statement in [
+            "Qu’est-ce qu’un hexagone ?",
+            "C'est quoi une ellipse ?",
+            "What is an ellipse?",
+            "What's a hexagon?",
+        ] {
+            assert!(is_brief_definition(statement), "{statement}");
+        }
+        for statement in [
+            "Qu'est-ce qu'un échec dans ce journal ?",
+            "What is a hexagon? Then search the web.",
+            "What's the latest version?",
+            "Qu’est-ce que c’est ?",
+        ] {
+            assert!(!is_brief_definition(statement), "{statement}");
+        }
+    }
 
     #[test]
     fn parse_simple_json() {
