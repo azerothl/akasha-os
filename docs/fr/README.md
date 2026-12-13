@@ -16,10 +16,13 @@ first-class, offline-first. La Preview tourne sur hôte Windows/Linux
   <img src="../../branding/logo/tracks.svg" width="480" alt="MEMORY, CAPS, GPU, AGENTS">
 </p>
 
-> La [VM seL4 interactive](../../vm/sel4/AGENT.md) démarre dans QEMU et traite un
-> rapprochement avec validation humaine. La Preview 0.19.0 reste une application
-> hôte installable pour testeurs (Windows/Linux/macOS Apple Silicon ; NVIDIA
-> optionnel sur Win/Linux via le chemin CPU du même zip).
+> La Preview 0.19.0 est une application hôte installable pour les tests
+> sous Windows, Linux et macOS sur Apple Silicon. Sous Windows et Linux,
+> une carte NVIDIA est facultative : le même ZIP inclut une version CPU.
+>
+> La [VM seL4 interactive](../../vm/sel4/AGENT.md) est une cible expérimentale
+> distincte. Elle démarre dans QEMU et rapproche des montants avec validation
+> humaine.
 
 ## Pourquoi Akasha OS
 
