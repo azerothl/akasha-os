@@ -36,8 +36,17 @@ the profile or revoke the capability to disable the connector.
 In Dev Assistant, enter relative target and test paths. Put each extra test
 input on its own line. Keep the proposal ID from **Test in Brain**, then use
 **Refresh the Brain proposal** with the same workspace to review the verdict
-and diff. Open the reported proposal path in **Project Proposal** in the
-standalone Brain desktop to approve it.
+and diff. Refresh after reconnecting, never resubmit to check the outcome.
+`current_status` shows the latest application state when available; the raw
+preparation `status` can stay `awaiting_approval` even after application.
+
+Only for `current_status: awaiting_approval`, compare the workspace, target,
+test, expiry and diff with **Project Proposal** in the standalone Brain
+desktop using the reported proposal path. Only a human there can approve.
+The SHA-256 covers the exact UTF-8 diff, not an approval token. Stop on
+any error, `expired`, `stale_target` or `application_in_doubt`. After a
+manual application, refresh the same ID and verify `applied` and the file
+contents on the disposable project. Never reapply on reconnect.
 
 Optional script module for bound host projects. It is not installed by default.
 Copy to `var/modules/src/dev-assistant/`, package with the rebuilt host/runtime,

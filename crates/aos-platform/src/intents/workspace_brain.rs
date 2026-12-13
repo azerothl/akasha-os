@@ -4,6 +4,7 @@ use aos_agent::mcp::{check_host_mcp_mode, load_servers_config, McpServerConfig, 
 use aos_proto::AuditAppendRequest;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{path::Path, time::Duration};
 
 const SERVER: &str = "akasha_brain";
@@ -53,6 +54,97 @@ fn check_profile(config: &McpServerConfig, root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn check_caps(id: &str, caps: &[String]) -> Result<(), String> {
+    let read = format!("fs.read:/host/{id}/**");
+    for cap in [CAPABILITY, read.as_str()] {
+        if !caps.iter().any(|granted| granted == cap) {
+            return Err(format!("required capability: {cap}"));
+        }
+    }
+    Ok(())
+}
+
+// Brain retains the initial preparation verdict even after a human applies
+// the change. Only the refreshed application state describes its current effect.
+fn decode(raw: &str, expected: Option<&str>, root: &Path) -> Result<Value, String> {
+    let reply: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    if reply["isError"] == true {
+        return Err(reply["content"][0]["text"]
+            .as_str()
+            .unwrap_or("Brain rejected the request")
+            .into());
+    }
+    let mut record = reply["structuredContent"].clone();
+    let field = |key: &str| {
+        record[key]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("Brain returned an invalid {key}"))
+    };
+    let id = field("proposal_id")?;
+    let status = field("status")?;
+    let Some(expected) = expected else {
+        if status != "waiting" {
+            return Err("Brain did not queue the proposal".into());
+        }
+        return Ok(json!({"proposal_id": id, "status": status}));
+    };
+    if id != expected {
+        return Err("Brain returned a different proposal ID".into());
+    }
+    let project = Path::new(field("project_path")?);
+    if !project.is_absolute() || project.canonicalize().ok().as_deref() != Some(root) {
+        return Err("Brain returned a different workspace".into());
+    }
+    let current = match status {
+        "waiting" | "running" | "failed" => {
+            if [
+                "application_status",
+                "verified_diff",
+                "diff_sha256",
+                "proposal_path",
+                "approval_expires_at",
+                "validation",
+            ]
+            .iter()
+            .any(|key| record.get(*key).is_some())
+            {
+                return Err("Brain returned review data without a validated proposal".into());
+            }
+            status
+        }
+        "awaiting_approval" => {
+            let state = field("application_status")?;
+            if !matches!(
+                state,
+                "awaiting_approval"
+                    | "expired"
+                    | "stale_target"
+                    | "applied"
+                    | "application_in_doubt"
+            ) {
+                return Err("Unknown Brain application state".into());
+            }
+            for key in ["file", "test", "proposal_path", "approval_expires_at"] {
+                field(key)?;
+            }
+            if record["validation"]["status"] != "passed"
+                || record["validation"]["guest_exit_code"] != 0x4700
+            {
+                return Err("Brain did not confirm sandbox validation".into());
+            }
+            let digest = Sha256::digest(field("verified_diff")?.as_bytes());
+            if field("diff_sha256")? != format!("{digest:x}") {
+                return Err("Brain diff digest mismatch".into());
+            }
+            state
+        }
+        _ => return Err("Unknown Brain preparation state".into()),
+    };
+    record["current_status"] = json!(current);
+    Ok(record)
+}
+
 pub async fn dispatch(
     sub: &PlatformSubsystem,
     intent: &str,
@@ -69,18 +161,15 @@ pub async fn dispatch(
         let mgr = sub.workspaces.lock().unwrap();
         workspace_debug::root(&mgr, root_arg)?
     };
-    let read = format!("fs.read:/host/{id}/**");
-    for cap in [CAPABILITY, read.as_str()] {
-        if !caps.iter().any(|granted| granted == cap) {
-            return Err(format!("required capability: {cap}"));
-        }
-    }
+    check_caps(&id, caps)?;
     let Some(config) = load_servers_config(Path::new(PROFILE_PATH))
         .servers
         .remove(SERVER)
     else {
         sub.brain_mcp.lock().await.take();
-        return Err(format!("Brain pilot is disabled. Configure {SERVER} in {PROFILE_PATH}."));
+        return Err(format!(
+            "Brain pilot is disabled. Configure {SERVER} in {PROFILE_PATH}."
+        ));
     };
     check_profile(&config, &root)?;
 
@@ -134,6 +223,7 @@ pub async fn dispatch(
         mcp.watch_policy(bus.clone());
         *slot = Some(Session { config, mcp });
     }
+    let expected = payload["proposal_id"].as_str().map(str::to_owned);
     let result = slot
         .as_mut()
         .expect("connected above")
@@ -143,20 +233,7 @@ pub async fn dispatch(
     if result.is_err() {
         slot.take();
     }
-    let result = result.and_then(|raw| {
-        let reply: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        if reply["isError"] == true {
-            return Err(reply["content"][0]["text"]
-                .as_str()
-                .unwrap_or("Brain rejected the request")
-                .into());
-        }
-        let status = reply["structuredContent"].clone();
-        if status["status"].as_str().is_none() {
-            return Err("Brain returned an invalid proposal status".into());
-        }
-        Ok(status)
-    });
+    let result = result.and_then(|raw| decode(&raw, expected.as_deref(), &root));
     sub.audit(AuditAppendRequest {
         trace_id: trace.into(),
         actor: actor.into(),
@@ -166,3 +243,6 @@ pub async fn dispatch(
     });
     result
 }
+
+#[cfg(test)]
+mod tests;
