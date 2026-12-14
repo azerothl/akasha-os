@@ -26,6 +26,10 @@ The `capkd` PD is still Microkit C glue (`init` / `protected`);
 mint / check / revoke run in `aos-caps::CapStore` via the
 `aos-sel4-capkd` staticlib (`aarch64-unknown-none`).
 
+The separate [agent profile](../../vm/sel4/AGENT.md) boots an interactive
+console and runs a bounded reconciliation task over native protected calls.
+It does not replace the hardware gate or port the entire Preview stack.
+
 ## Next
 
 - Full Rust PDs (`sel4-microkit`), less C glue

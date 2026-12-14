@@ -13,13 +13,13 @@ on:
         type: boolean
         default: true
       release_version:
-        description: "Release version to attach (e.g. 0.19.0). Empty = VERSION file in checkout."
+        description: "For macOS attachment only: target version. Empty = VERSION file in checkout."
         type: string
-        default: "0.19.0"
+        default: ""
       upload_release:
-        description: "Upload macOS zip + refresh latest.json on the GitHub Release"
+        description: "Explicitly allow a macOS-only run to change an existing release"
         type: boolean
-        default: true
+        default: false
       create_release:
         description: "Full Win/Linux/macOS build and publish a new Release (tag push alternative)"
         type: boolean
@@ -839,6 +839,23 @@ jobs:
             "notes": "Akasha OS Preview ${VERSION} — Win/Linux (CUDA + CPU modeld) + macOS Apple Silicon (Metal + CPU modeld). Models download on first run. See FIRST-RUN.md."
           }
           EOF
+
+      - name: Refuse to replace an existing release on a full manual run
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: v${{ steps.prep.outputs.version }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG;
+            const repo = context.repo;
+            try {
+              await github.rest.repos.getReleaseByTag({ ...repo, tag });
+            } catch (error) {
+              if (error.status === 404) return;
+              throw error;
+            }
+            core.setFailed(`Release ${tag} already exists. Bump VERSION for a new full Preview.`);
 
       - name: Check immutable module packs before publication
         env:

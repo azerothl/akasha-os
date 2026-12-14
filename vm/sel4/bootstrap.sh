@@ -21,6 +21,7 @@ mkdir -p "${ROOT}/sdk"
 if [ ! -x "${SDK_DIR}/bin/microkit" ]; then
     echo "== SDK Microkit ${SDK_VER} =="
     wget -q --show-progress -O "${ROOT}/sdk/${SDK_TGZ}" "${SDK_URL}"
+    echo "e12e507f72c87cbf5c514df9e9b0c66103b42298852f44c045d5729ea3de4f89  ${ROOT}/sdk/${SDK_TGZ}" | sha256sum --check -
     tar -C "${ROOT}/sdk" -xzf "${ROOT}/sdk/${SDK_TGZ}"
 fi
 

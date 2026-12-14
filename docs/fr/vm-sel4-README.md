@@ -2,6 +2,10 @@
 
 **Langue :** [English](../../vm/sel4/README.md) | Français
 
+Pour démarrer la **VM interactive** et traiter une mission avec validation
+humaine, voir [le guide de l’agent](../../vm/sel4/AGENT.md). Les tests matériels
+ci-dessous utilisent une image distincte.
+
 ## Objectif
 
 Booter **seL4** (Microkit) sous QEMU `virt` aarch64, **sans GPU**, et
