@@ -379,6 +379,20 @@ impl CapStore {
         })
     }
 
+    /// Vérification sans allouer d'AccessGrant ni cloner l'objet.
+    /// Les PD seL4 utilisent un allocateur monotone : chaque lecture doit
+    /// laisser la même place au prochain appel, y compris en cas de refus.
+    pub fn allows_object(
+        &self,
+        holder: HolderId,
+        cap: CapId,
+        required: Rights,
+        object: &str,
+    ) -> bool {
+        self.require_valid(holder, cap)
+            .is_ok_and(|c| c.rights.contains(required) && object_matches(&c.object, object))
+    }
+
     /// Nombre de capacités vivantes (non révoquées) — utile aux tests de fuite.
     pub fn live_count(&self) -> usize {
         self.caps.values().filter(|c| !c.revoked).count()
@@ -434,6 +448,25 @@ mod tests {
     }
 
     // --- mint / authorize -------------------------------------------------
+
+    #[test]
+    fn borrowed_check_matches_grant_and_expires() {
+        let mut s = CapStore::new();
+        let c = s.mint(ALICE, "fs:/notes/**", Rights::READ, None, Some(1), 0);
+        for holder in [ALICE, BOB] {
+            for object in ["fs:/notes/a.md", "fs:/other"] {
+                for need in [Rights::READ, Rights::WRITE] {
+                    let allowed = s
+                        .authorize(holder, c, need)
+                        .is_ok_and(|g| object_matches(&g.object, object));
+                    assert_eq!(s.allows_object(holder, c, need, object), allowed);
+                }
+            }
+        }
+        assert!(s.allows_object(ALICE, c, Rights::READ, "fs:/notes/a.md"));
+        s.advance_clock(1);
+        assert!(!s.allows_object(ALICE, c, Rights::READ, "fs:/notes/a.md"));
+    }
 
     #[test]
     fn mint_puis_invoke_ok() {
