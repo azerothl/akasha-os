@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
     Refused,
+    LostPatchReply,
     Accepted,
     Contradictory,
     Interrupted,
@@ -47,6 +48,11 @@ async fn worker_reports_failure_when_a_workspace_check_is_refused() {
     run_worker(Case::Refused).await;
 }
 
+#[tokio::test]
+async fn worker_rejects_stale_check_after_losing_a_later_patch_reply() {
+    run_worker(Case::LostPatchReply).await;
+}
+
 async fn run_worker(case: Case) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
@@ -62,13 +68,22 @@ async fn run_worker(case: Case) {
             ctx.respond(Status::Ok, &true).await.unwrap();
         }
     });
+    let patches = Arc::new(AtomicUsize::new(0));
+    let observed_patches = patches.clone();
+    service.on("fs.apply_patch", move |ctx| {
+        let index = observed_patches.fetch_add(1, Ordering::SeqCst);
+        async move {
+            let reply = if case == Case::LostPatchReply && index == 1 {
+                json!({"ok":false,"error":"project_operation_timeout","execution_state":"unknown","retry_safe":false})
+            } else {
+                json!({"ok":true,"applied":["/host/demo/main.rs"]})
+            };
+            ctx.respond(Status::Ok, &reply).await.unwrap()
+        }
+    });
     for (name, reply) in [
         ("module.list", json!([])),
         ("net.status", json!({"mode":"online"})),
-        (
-            "fs.apply_patch",
-            json!({"ok":true,"applied":["/host/demo/main.rs"]}),
-        ),
         (
             "process.run",
             if case == Case::Refused {
@@ -107,7 +122,9 @@ async fn run_worker(case: Case) {
                     1 => json!({"action":"plan.update","args":{"nodes":[{"id":"edit","title":"Apply the fixture edit","status":"Pending"},{"id":"check","title":"Run verify","status":"Pending"}]}}),
                     2 => json!({"action":"fs.apply_patch","args":{"hunks":[{"path":"/host/demo/main.rs","diff":"// fixture update","replace_all":true}]}}),
                     3 => json!({"action":"process.run","args":{"root":"demo","task":"verify"}}),
+                    4 if case == Case::LostPatchReply => json!({"action":"fs.apply_patch","args":{"hunks":[{"path":"/host/demo/main.rs","diff":"// second fixture update","replace_all":true}]}}),
                     4 => json!({"action":"goal.complete","args":{"summary":"Verified"}}),
+                    5 if case == Case::LostPatchReply => json!({"action":"goal.complete","args":{"summary":"Verified"}}),
                     _ => json!({"action":"goal.fail","args":{"reason":"Verification refused"}}),
                 };
                 response.to_string()
@@ -189,12 +206,18 @@ async fn run_worker(case: Case) {
             .iter()
             .any(|event| matches!(event, AgentOutputEvent::Step(step) if step.action == action)));
     }
+    if case == Case::LostPatchReply {
+        assert_eq!(patches.load(Ordering::SeqCst), 2);
+        assert!(events.iter().any(|event| matches!(event, AgentOutputEvent::Step(step)
+            if step.action == "fs.apply_patch" && step.tool_result.contains("execution_state") && step.tool_result.contains("unknown"))));
+    }
+    let pending = matches!(case, Case::Refused | Case::LostPatchReply);
     assert_eq!(
         verdicts.load(Ordering::SeqCst),
-        usize::from(case != Case::Refused),
+        usize::from(!pending),
         "{events:?}"
     );
-    if case == Case::Refused {
+    if pending {
         assert!(events
             .iter()
             .any(|event| matches!(event, AgentOutputEvent::Step(step)

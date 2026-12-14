@@ -112,23 +112,48 @@ impl WorkspaceVerification {
                     return;
                 };
                 let passed = operation_result(outcome).is_some_and(|result| {
-                    result["ok"] == true && result["exit_code"] == 0
+                    result["ok"] == true
+                        && result["exit_code"] == 0
+                        && result["execution_state"] != "unknown"
+                        && result.get("timed_out").is_none_or(|value| value == false)
                 });
                 tasks.insert(task.into(), passed);
                 return;
             }
             _ => return,
         };
-        let Some(result) = operation_result(outcome).filter(|result| result["ok"] == true) else {
+        let Some(result) = operation_result(outcome) else {
             return;
         };
-        if let Some(paths) = result[paths_key].as_array() {
-            for root in paths.iter().filter_map(|path| project_path(path.as_str()?)) {
-                // A change invalidates previous results for this workspace.
-                for passed in self.0.entry(root.into()).or_default().values_mut() {
+        if result["execution_state"] == "unknown" {
+            // A lost reply is not a refusal. A prepared patch targets one root;
+            // an undo group has no trustworthy paths until the host replies.
+            let patch_root = match action {
+                "fs.apply_patch" => args["hunks"][0]["path"].as_str().and_then(project_path),
+                _ => None,
+            };
+            if let Some(root) = patch_root {
+                self.invalidate(root);
+            } else {
+                for passed in self.0.values_mut().flat_map(BTreeMap::values_mut) {
                     *passed = false;
                 }
             }
+            return;
+        }
+        if result["ok"] != true {
+            return;
+        }
+        if let Some(paths) = result[paths_key].as_array() {
+            for root in paths.iter().filter_map(|path| project_path(path.as_str()?)) {
+                self.invalidate(root);
+            }
+        }
+    }
+
+    fn invalidate(&mut self, root: &str) {
+        for passed in self.0.entry(root.into()).or_default().values_mut() {
+            *passed = false;
         }
     }
 
@@ -312,6 +337,71 @@ mod tests {
         assert_eq!(verification.pending(), Some(("demo", "lint")));
         verification.observe("process.run", &lint, passed);
         assert_eq!(verification.pending(), Some(("demo", "verify")));
+    }
+
+    #[test]
+    fn lost_patch_reply_invalidates_only_checks_for_the_edited_workspace() {
+        let mut verification = WorkspaceVerification::default();
+        let passed = r#"{"ok":true,"exit_code":0}"#;
+        for root in ["demo", "other"] {
+            let paths = json!({"ok":true,"applied":[format!("/host/{root}/main.rs")]});
+            verification.observe("fs.apply_patch", &Value::Null, &paths.to_string());
+            let task = json!({"root":root,"task":"verify"});
+            verification.observe("process.run", &task, passed);
+        }
+        let args = json!({"hunks":[{"path":"/host/demo/main.rs","diff":"// updated"}]});
+        let denied = r#"{"ok":false,"error":"confirmation denied"}"#;
+        verification.observe("fs.apply_patch", &args, denied);
+        assert_eq!(verification.pending(), None);
+
+        let unknown = r#"{"ok":false,"execution_state":"unknown","retry_safe":false}"#;
+        verification.observe("fs.apply_patch", &args, unknown);
+        assert_eq!(verification.pending(), Some(("demo", "verify")));
+        let saved = serde_json::to_string(&verification).unwrap();
+        let mut resumed: WorkspaceVerification = serde_json::from_str(&saved).unwrap();
+        assert_eq!(resumed.pending(), Some(("demo", "verify")));
+        let task = json!({"root":"demo","task":"verify"});
+        resumed.observe("process.run", &task, passed);
+        assert_eq!(resumed.pending(), None);
+    }
+
+    #[test]
+    fn lost_undo_reply_has_no_paths_and_invalidates_all_tracked_checks() {
+        let mut verification = WorkspaceVerification::default();
+        let passed = r#"{"ok":true,"exit_code":0}"#;
+        let task = json!({"root":"demo","task":"verify"});
+        let paths = r#"{"ok":true,"applied":["/host/demo/main.rs"]}"#;
+        verification.observe("fs.apply_patch", &Value::Null, paths);
+        verification.observe("process.run", &task, passed);
+        let other = json!({"root":"other","task":"lint"});
+        let paths = r#"{"ok":true,"applied":["/host/other/lib.rs"]}"#;
+        verification.observe("fs.apply_patch", &Value::Null, paths);
+        verification.observe("process.run", &other, passed);
+        let args = json!({"undo_group_id":"previous"});
+        let unknown = r#"{"ok":false,"execution_state":"unknown","retry_safe":false}"#;
+        verification.observe("fs.undo_patch", &args, unknown);
+        assert_eq!(verification.pending(), Some(("demo", "verify")));
+        verification.observe("process.run", &task, passed);
+        assert_eq!(verification.pending(), Some(("other", "lint")));
+    }
+
+    #[test]
+    fn a_contradictory_execution_receipt_cannot_clear_a_pending_check() {
+        let mut verification = WorkspaceVerification::default();
+        let task = json!({"root":"demo","task":"verify"});
+        let paths = r#"{"ok":true,"applied":["/host/demo/main.rs"]}"#;
+        verification.observe("fs.apply_patch", &Value::Null, paths);
+        for outcome in [
+            r#"{"ok":true,"exit_code":0,"execution_state":"unknown"}"#,
+            r#"{"ok":true,"exit_code":0,"timed_out":true}"#,
+            r#"{"ok":true,"exit_code":0,"timed_out":"false"}"#,
+        ] {
+            verification.observe("process.run", &task, outcome);
+            assert_eq!(verification.pending(), Some(("demo", "verify")));
+        }
+        let passed = r#"{"ok":true,"exit_code":0,"timed_out":false}"#;
+        verification.observe("process.run", &task, passed);
+        assert_eq!(verification.pending(), None);
     }
 
     #[tokio::test]
