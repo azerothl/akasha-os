@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Interactive guest. Only the console maps PL011, only the ledger reaches
+     the capability bus. No shared writable memory or host file/device bridge. -->
+<system>
+    <memory_region name="uart" size="0x1000" phys_addr="0x09000000" />
+    <protection_domain name="capkd" priority="200" passive="true">
+        <program_image path="capkd.elf" />
+    </protection_domain>
+    <protection_domain name="bus" priority="150" passive="true">
+        <program_image path="bus.elf" />
+    </protection_domain>
+    <protection_domain name="ledger" priority="130" passive="true">
+        <program_image path="ledger.elf" />
+    </protection_domain>
+    <protection_domain name="agent" priority="110" passive="true">
+        <program_image path="agent.elf" />
+    </protection_domain>
+    <protection_domain name="console" priority="100">
+        <program_image path="console.elf" />
+        <map mr="uart" vaddr="0x2000000" perms="rw" cached="false" setvar_vaddr="uart_base" />
+        <irq irq="33" id="2" trigger="level" />
+    </protection_domain>
+    <channel>
+        <end pd="console" id="0" pp="true" />
+        <end pd="agent" id="0" />
+    </channel>
+    <channel>
+        <end pd="console" id="1" pp="true" />
+        <end pd="ledger" id="1" />
+    </channel>
+    <channel>
+        <end pd="agent" id="1" pp="true" />
+        <end pd="ledger" id="2" />
+    </channel>
+    <channel>
+        <end pd="ledger" id="0" pp="true" />
+        <end pd="bus" id="1" />
+    </channel>
+    <channel>
+        <end pd="bus" id="0" pp="true" />
+        <end pd="capkd" id="0" />
+    </channel>
+</system>

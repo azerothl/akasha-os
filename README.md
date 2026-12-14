@@ -16,9 +16,12 @@ CPU) and macOS Apple Silicon; a seL4 bare-metal track is separate.
   <img src="branding/logo/tracks.svg" width="480" alt="MEMORY, CAPS, GPU, AGENTS">
 </p>
 
-> This is **not** a bootable OS image yet. Preview 0.19.0 is an installable host
-> app for testers (Windows/Linux/Mac Apple Silicon; NVIDIA optional on Win/Linux
-> via CPU path in the same zip).
+> Preview 0.19.0 is an installable host app for testers (Windows/Linux and
+> macOS on Apple Silicon; NVIDIA is optional on Windows/Linux because the
+> same zip includes a CPU path).
+>
+> The [interactive seL4 guest](vm/sel4/AGENT.md) is a separate experimental
+> target. It boots in QEMU and reconciles amounts with operator approval.
 
 ## Why Akasha OS
 

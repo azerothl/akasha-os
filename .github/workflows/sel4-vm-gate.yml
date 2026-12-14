@@ -55,6 +55,14 @@ jobs:
           # run.sh may try --offline rebuild; lib already present
           ./vm/sel4/run.sh
 
+      - name: Boot interactive guest and verify a deliberately wrong proposal is rejected
+        run: |
+          set -o pipefail
+          bash vm/sel4/build-agent.sh
+          python3 vm/sel4/run-agent.py --smoke | tee vm/sel4/build/agent/serial.log
+          bash vm/sel4/build-agent.sh --negative-control
+          python3 vm/sel4/run-agent.py --negative-control | tee vm/sel4/build/agent/negative.log
+
       - name: Upload loader + serial log
         if: always()
         uses: actions/upload-artifact@v4
@@ -63,4 +71,8 @@ jobs:
           path: |
             vm/sel4/build/loader.img
             vm/sel4/build/qemu.log
+            vm/sel4/build/agent/loader.img
+            vm/sel4/build/agent/report.txt
+            vm/sel4/build/agent/serial.log
+            vm/sel4/build/agent/negative.log
           if-no-files-found: warn
