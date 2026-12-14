@@ -218,6 +218,37 @@ fn truncate_chars(s: &str, max: usize) -> String {
     )
 }
 
+/// Preserve the start of the final decision report even after verbose progress.
+/// Plain output and decisions already visible in the first window keep the old format.
+fn trace_stdout(stdout: &str) -> String {
+    const HEADING: &str = "\n## Repository decisions";
+    const GAP: &str = "… [progress omitted]\n";
+    const RESERVED: usize = 4096;
+    if stdout.chars().nth(MAX_OUTPUT_CHARS).is_none() {
+        return stdout.to_owned();
+    }
+    let Some((index, _)) = stdout
+        .rmatch_indices(HEADING)
+        .find(|(i, _)| stdout[*i + HEADING.len()..].starts_with(['\r', '\n']))
+    else {
+        return truncate_chars(stdout, MAX_OUTPUT_CHARS);
+    };
+    let (progress, report) = stdout.split_at(index + 1);
+    let retained = report.chars().take(RESERVED).count();
+    let prefix = MAX_OUTPUT_CHARS - retained - GAP.chars().count();
+    if progress.chars().nth(prefix).is_none() {
+        return truncate_chars(stdout, MAX_OUTPUT_CHARS);
+    }
+    let mut output: String = progress.chars().take(prefix).collect();
+    output.push_str(GAP);
+    output.extend(report.chars().take(retained));
+    if report.chars().nth(retained).is_some() {
+        output.pop();
+        output.push('…');
+    }
+    output
+}
+
 /// Outcome of one allowlisted CLI turn.
 #[derive(Debug, Clone)]
 pub struct HarnessTurnResult {
@@ -253,7 +284,7 @@ impl HarnessTurnResult {
             "harness={} exit={code}\ncwd={}\n--- stdout ---\n{}\n--- stderr ---\n{}",
             kind.as_str(),
             self.cwd.display(),
-            truncate_chars(&self.stdout, MAX_OUTPUT_CHARS),
+            trace_stdout(&self.stdout),
             truncate_chars(&self.stderr, MAX_OUTPUT_CHARS / 4)
         )
     }
@@ -261,6 +292,18 @@ impl HarnessTurnResult {
     pub fn ok(&self) -> bool {
         !self.timed_out && !self.cancelled && self.exit_code == Some(0)
     }
+}
+
+const REPOSITORY_CONVENTIONS: &str = "\
+For repository changes, read the relevant repository guidance and inspect the existing implementation and tests before editing. \
+If repository guidance conflicts with an established convention, follow the convention shown by the implementation and tests. \
+If the user explicitly approved a migration or target state, follow that target and explain the choice. \
+Keep the user's instructions, permissions and safety boundaries in force. Leave unrelated code and documentation alone. \
+When you find a discrepancy, begin your final report with the heading `## Repository decisions` on its own line. Include the guidance path, \
+the code or test evidence, the source followed and the reason in the first 4,000 characters of this section.";
+
+fn repository_prompt(prompt: &str) -> String {
+    format!("{REPOSITORY_CONVENTIONS}\n\nTask request:\n{prompt}")
 }
 
 /// Spawn one fixed-argv turn. When `cancel` flips true, the child is killed.
@@ -283,10 +326,11 @@ pub async fn run_turn(
     }
     let bin = find_harness_binary(kind)?;
     let cwd = resolve_cwd(cwd_raw)?;
+    let prompt = repository_prompt(prompt);
     let argv = if resume {
-        kind.continue_argv(prompt)
+        kind.continue_argv(&prompt)
     } else {
-        kind.argv(prompt)
+        kind.argv(&prompt)
     };
     let timeout_sec = timeout_sec.clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
 
@@ -392,6 +436,70 @@ pub fn default_turn_timeout_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_prompts_preserve_repository_evidence_and_explicit_migrations() {
+        let cases = [
+            ("Fix parser without migrating", "follow the convention"),
+            (
+                "Migrate the parser to the approved wire format",
+                "follow that target",
+            ),
+        ];
+        for (request, decision) in cases {
+            let prompt = repository_prompt(request);
+            assert!(prompt.contains(decision));
+            assert!(prompt.contains("guidance path"));
+            assert!(prompt.contains("code or test evidence"));
+            assert!(prompt.contains("permissions and safety boundaries"));
+            assert!(prompt.ends_with(request));
+            for harness in [HarnessKind::Codex, HarnessKind::Claude, HarnessKind::Grok] {
+                assert_eq!(
+                    harness
+                        .argv(&prompt)
+                        .iter()
+                        .filter(|arg| *arg == &prompt)
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    harness
+                        .continue_argv(&prompt)
+                        .iter()
+                        .filter(|arg| *arg == &prompt)
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decision_trace_is_bounded_and_preserves_ordinary_output() {
+        let marker = "## Repository decisions";
+        let short = format!("{marker}\nNo migration.");
+        assert_eq!(trace_stdout(&short), short);
+        let progress = "é".repeat(MAX_OUTPUT_CHARS + 100);
+        for plain in [
+            progress.clone(),
+            format!("{progress}\n{marker} in a sentence\n"),
+        ] {
+            assert_eq!(
+                trace_stdout(&plain),
+                truncate_chars(&plain, MAX_OUTPUT_CHARS)
+            );
+        }
+        let long = format!("{progress}\n{marker}\nsource: tests\n{}", "界".repeat(9000));
+        let output = trace_stdout(&long);
+        assert!(output.contains("## Repository decisions\nsource: tests"));
+        assert!(output.ends_with('…'));
+        assert_eq!(output.chars().count(), MAX_OUTPUT_CHARS);
+        let early = format!("{short}\n{progress}");
+        assert_eq!(
+            trace_stdout(&early),
+            truncate_chars(&early, MAX_OUTPUT_CHARS)
+        );
+    }
 
     #[test]
     fn parse_allowlist_and_aliases() {
