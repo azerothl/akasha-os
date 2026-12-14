@@ -89,9 +89,7 @@ impl UiApp {
         }
         if let Some(inv) = actions.invoke {
             if let Some(panel) = self.decl_panels.get_mut(module) {
-                panel.set_pending_invoke(true);
-                panel.pending_refresh_binds = inv.refresh_binds;
-                panel.pending_clear_form_keys = inv.clear_form_keys;
+                panel.begin_tool_invoke(&inv.tool, inv.refresh_binds, inv.clear_form_keys);
             }
             let _ = self.cmd_tx.send(Cmd::ModuleUiInvoke {
                 module: module.to_string(),

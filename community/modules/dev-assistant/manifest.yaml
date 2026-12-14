@@ -16,7 +16,7 @@ tools:
         target: { type: string, description: Relative file to update }
         test: { type: string, description: Relative Python validation file }
         replacement: { type: string, maxLength: 65536 }
-        inputs: { type: string, description: Optional additional relative paths, one per line }
+        inputs: { type: string, format: textarea, description: "Optional additional relative paths, one per line" }
       required: [root, target, test, replacement]
   - name: dev-assistant.brain_status
     description: Read a Brain proposal verdict, diff and review path
