@@ -3,11 +3,23 @@
 //! Not spawned by `aos-session`. Point Claude Code / Codex / Cursor / Copilot
 //! at this binary while Preview is running (bus on `AOS_BUS_ADDR`).
 
+mod coding;
+
 use aos_mcp::{handle_message, BusState, JsonRpcRequest, DEFAULT_BUS, DEFAULT_FROM, SERVER_NAME};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Coding mode must never fall back to the wider Preview bus catalogue.
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some((mode, rest)) = args.split_first() {
+        match mode.as_str() {
+            "coding" => return Ok(coding::run(rest)?),
+            "--help" | "-h" => {}
+            _ => return Err("unknown mode; see aos-mcpd --help".into()),
+        }
+    }
+
     // MCP forbids non-protocol bytes on stdout — log to stderr only.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -28,7 +40,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                AOS_MCP_CAPS   explicit OS capabilities (semicolon-separated)\n\
              \n\
              Opt-in only; not started by aos-session. Preview must be running.\n\
-             See docs/mcp-server.md."
+             See docs/mcp-server.md.\n\n{}",
+            coding::HELP
         );
         return Ok(());
     }

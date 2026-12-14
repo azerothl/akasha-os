@@ -91,6 +91,7 @@ cargo run -p aos-session --release
 | [docs/STATUS.md](docs/STATUS.md) | **Project status** (phases & gates) |
 | [docs/FEATURES.md](docs/FEATURES.md) | **Shipped Preview features** |
 | [docs/harness.md](docs/harness.md) | External coding CLIs (`harness.run` / Runtime) |
+| [docs/coding-mcp.md](docs/coding-mcp.md) | Codex, ZCode and Claude Code: one brief and one review-only proposal over stdio |
 | [docs/mcp-server.md](docs/mcp-server.md) | Optional `aos-mcpd` — IDEs → Akasha |
 | [docs/INSTALL.md](docs/INSTALL.md) | Install, updates, build from source |
 | [docs/PRODUCT.md](docs/PRODUCT.md) | Product brief (Impeccable) |
