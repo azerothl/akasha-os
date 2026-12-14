@@ -67,6 +67,21 @@ decision, source release, archive hash and lookup/restore time.
 `restored.txt` controls the build skips. The release-cost JSON and Markdown
 include those decisions alongside existing phase timings.
 
+When a tag and optional modules are configured, the release-cost report
+also records `module_packs`: the exact ZIP bytes, SHA-256, input fingerprint,
+version and optional status of each of the six packs. Before writing the
+report, the CLI verifies the exported index signature, compares that index
+with the staged catalogue, checks the module layout in the base archive and
+matches the actual ZIPs to the signed URLs, sizes and digests. It needs no
+network access. `module_pack_verification_ms` is separate from the component
+measurement overhead. Build-only runs ignore leftover ZIPs and report no
+pack measurements.
+
+Use only the optional rows when comparing the cost of downloading extra
+capabilities. The other three packs are already bundled in the base. Pack
+ZIPs are separate assets, not the standalone compression estimates in the
+components table. A successful report is not proof of publication or installation.
+
 Local contract tests cover actual signing, archive validation/restoration,
 corruption, input invalidation and rollback on Windows and Ubuntu WSL. The
 three-platform CI matrix runs these contracts after publication of this branch.
