@@ -101,6 +101,72 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def measure_module_packs(
+    package_dir: Path, archive: Path, platform: str, archive_counts: dict[str, int],
+) -> list[dict[str, object]]:
+    """Measure published ZIPs, not estimates recompressed from the base tree."""
+    tag = os.environ.get("AOS_MODULE_PACK_RELEASE_TAG", "").strip()
+    optional = {name.strip() for name in os.environ.get("AOS_OPTIONAL_MODULES", "").split(",") if name.strip()}
+    if not tag or not optional:
+        return []  # Local/benchmark builds can share dist/ with an older release.
+
+    from cryptography.exceptions import InvalidSignature
+    from module_pack_release import PLATFORMS
+    from module_pack_reuse import MAX_ARCHIVE_BYTES, metadata, verify_index
+
+    if platform not in PLATFORMS or not optional.issubset(MODULES):
+        raise SystemExit("unknown platform or optional module in release report")
+    packs = archive.parent / "module-packs"
+    index = packs / f"aos-module-catalogue-{platform}.yaml"
+    shared = package_dir / "share/modules"
+    pinned = (Path(__file__).resolve().parents[1] / "share/modules/catalogue.pub").read_bytes()
+    data = index.read_bytes()
+    signature = index.with_suffix(".yaml.sig").read_bytes()
+    try:
+        catalogue = verify_index(data, signature, pinned)
+    except (InvalidSignature, ValueError) as error:
+        raise SystemExit(f"invalid signed module index: {index.name}") from error
+    if (data != (shared / "catalogue.yaml").read_bytes()
+            or signature != (shared / "catalogue.yaml.sig").read_bytes()
+            or pinned != (shared / "catalogue.pub").read_bytes()):
+        raise SystemExit("Preview catalogue differs from the signed module export")
+
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not repository:
+        raise SystemExit("GITHUB_REPOSITORY is required for signed module packs")
+    records = []
+    for module in sorted(MODULES):
+        is_optional = module in optional
+        in_base = f"module:{module}" in archive_counts
+        if is_optional and in_base:
+            raise SystemExit(f"optional module still bundled in Preview archive: {module}")
+        if not is_optional and not in_base:
+            raise SystemExit(f"missing bundled module from Preview archive: {module}")
+        meta = metadata(catalogue, module)
+        if not meta or not re.fullmatch(r"sha256:[a-f0-9]{64}", meta["input_sha256"]):
+            raise SystemExit(f"incomplete signed pack metadata for {module}")
+        if f"      - {platform}" not in meta["block"].splitlines():
+            raise SystemExit(f"unexpected module pack platform for {module}")
+        inputs = meta["input_sha256"].removeprefix("sha256:")
+        name = f"aos-module-{module}-{platform}-{inputs}.zip"
+        if meta["url"] != f"https://github.com/{repository}/releases/download/{tag}/{name}":
+            raise SystemExit(f"unexpected module pack URL for {module}")
+        asset = packs / name
+        if not asset.is_file():
+            raise SystemExit(f"missing module pack: {name}")
+        size = asset.stat().st_size
+        if not 0 < size <= MAX_ARCHIVE_BYTES or str(size) != meta["size_bytes"]:
+            raise SystemExit(f"module pack size mismatch: {name}")
+        digest = sha256_file(asset)
+        if f"sha256:{digest}" != meta["sha256"]:
+            raise SystemExit(f"module pack SHA-256 mismatch: {name}")
+        records.append({
+            "module": module, "version": meta["version"], "optional": is_optional,
+            "asset": name, "bytes": size, "sha256": digest, "input_sha256": inputs,
+        })
+    return records
+
+
 def parse_timings(path: Path | None) -> list[dict[str, object]]:
     if not path or not path.is_file():
         return []
@@ -178,6 +244,13 @@ def main() -> int:
     components.sort(key=lambda item: int(item["uncompressed_bytes"]), reverse=True)
     measurement_overhead_ms = round((time.perf_counter() - measurement_started) * 1000)
 
+    verification_started = time.perf_counter()
+    try:
+        module_packs = measure_module_packs(package_dir, archive_path, args.platform, archive_counts)
+    except OSError as error:
+        parser.error(f"cannot measure module packs: {error}")
+    verification_ms = round((time.perf_counter() - verification_started) * 1000) if module_packs else None
+
     document = {
         "schema_version": 1,
         "platform": args.platform,
@@ -188,6 +261,8 @@ def main() -> int:
         "cache_profile_requested": args.cache_profile,
         "archive": {"path": archive_path.name, "bytes": archive_bytes, "sha256": sha256_file(archive_path)},
         "components": components,
+        "module_packs": module_packs,
+        "module_pack_verification_ms": verification_ms,
         "component_zip_comparison_enabled": include_component_zip_comparison,
         "component_measurement_overhead_ms": measurement_overhead_ms,
         "timings": parse_timings(args.timings),
@@ -229,6 +304,13 @@ def main() -> int:
         lines.append(f"First-run GGUF models included: {len(gguf)} file(s).")
     else:
         lines.append("First-run GGUF models included: none; model downloads stay outside this archive.")
+    if module_packs:
+        lines.extend(["", "### Verified module ZIPs (separate downloads, not base archive components)", "",
+                      "| Module | In base | Pack ZIP bytes | SHA-256 |", "|---|---|---:|---|"])
+        for pack in module_packs:
+            bundled = "no" if pack["optional"] else "yes"
+            lines.append(f"| `{pack['module']}` | {bundled} | {pack['bytes']} | `{pack['sha256']}` |")
+        lines.extend(["", f"Module pack verification: {verification_ms} ms."])
     timings = document["timings"]
     if timings:
         lines.extend(["", "| Build phase | Duration |", "|---|---:|"])
