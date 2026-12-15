@@ -279,6 +279,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "windows 0.58.0",
