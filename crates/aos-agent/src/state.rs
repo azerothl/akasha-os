@@ -65,6 +65,8 @@ pub struct CognitiveState {
     /// Capability / web-access guard for this task (issue #480).
     #[serde(default)]
     pub task_capability: TaskCapabilityState,
+    #[serde(default)]
+    workspace_verification: crate::workspace_operations::WorkspaceVerification,
 }
 
 impl CognitiveState {
@@ -92,7 +94,21 @@ impl CognitiveState {
             canvas_prepared: false,
             version: 2,
             task_capability: TaskCapabilityState::default(),
+            workspace_verification: Default::default(),
         }
+    }
+
+    pub fn record_workspace_operation(
+        &mut self,
+        action: &str,
+        args: &serde_json::Value,
+        outcome: &str,
+    ) {
+        self.workspace_verification.observe(action, args, outcome);
+    }
+
+    pub fn pending_workspace_verification(&self) -> Option<(&str, &str)> {
+        self.workspace_verification.pending()
     }
 
     /// Vrai si un plan est encore requis avant toute autre action.
@@ -444,7 +460,17 @@ impl CognitiveState {
     }
 
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(s)
+        let mut state: Self = serde_json::from_str(s)?;
+        if state.workspace_verification.is_empty() {
+            for record in &state.trace {
+                state.workspace_verification.observe(
+                    &record.action,
+                    &record.args,
+                    &record.tool_result,
+                );
+            }
+        }
+        Ok(state)
     }
 }
 

@@ -3,8 +3,9 @@ use crate::tools::{ToolBackend, ToolDesc};
 use aos_ipc::BusClient;
 use aos_proto::workspace::WorkspaceTaskRequest;
 use aos_proto::{FsApplyPatchRequest, FsPatchHunk, FsUndoPatchRequest};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const PROMPT_GUIDE: &str = "## Modifications du projet\n\
@@ -87,6 +88,95 @@ fn project_path(path: &str) -> Option<&str> {
         return None;
     }
     Some(root)
+}
+
+/// Record the latest result of each task attempted after editing a workspace.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct WorkspaceVerification(BTreeMap<String, BTreeMap<String, bool>>);
+
+impl WorkspaceVerification {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn observe(&mut self, action: &str, args: &Value, outcome: &str) {
+        let paths_key = match action {
+            "fs.apply_patch" => "applied",
+            "fs.undo_patch" => "restored",
+            "process.run" => {
+                let Some(root) = args["root"].as_str() else { return };
+                let root = root.strip_prefix("/host/").unwrap_or(root);
+                let Some(tasks) = self.0.get_mut(root) else { return };
+                let Some(task) = args["task"].as_str().filter(|task| identifier(task)) else {
+                    return;
+                };
+                let passed = operation_result(outcome).is_some_and(|result| {
+                    result["ok"] == true
+                        && result["exit_code"] == 0
+                        && result["execution_state"] != "unknown"
+                        && result.get("timed_out").is_none_or(|value| value == false)
+                });
+                tasks.insert(task.into(), passed);
+                return;
+            }
+            _ => return,
+        };
+        let Some(result) = operation_result(outcome) else {
+            return;
+        };
+        if result["execution_state"] == "unknown" {
+            // A lost reply is not a refusal. A prepared patch targets one root;
+            // an undo group has no trustworthy paths until the host replies.
+            let patch_root = match action {
+                "fs.apply_patch" => args["hunks"][0]["path"].as_str().and_then(project_path),
+                _ => None,
+            };
+            if let Some(root) = patch_root {
+                self.invalidate(root);
+            } else {
+                for passed in self.0.values_mut().flat_map(BTreeMap::values_mut) {
+                    *passed = false;
+                }
+            }
+            return;
+        }
+        if result["ok"] != true {
+            return;
+        }
+        if let Some(paths) = result[paths_key].as_array() {
+            for root in paths.iter().filter_map(|path| project_path(path.as_str()?)) {
+                self.invalidate(root);
+            }
+        }
+    }
+
+    fn invalidate(&mut self, root: &str) {
+        for passed in self.0.entry(root.into()).or_default().values_mut() {
+            *passed = false;
+        }
+    }
+
+    pub(crate) fn pending(&self) -> Option<(&str, &str)> {
+        self.0.iter().find_map(|(root, tasks)| {
+            tasks
+                .iter()
+                .find(|(_, passed)| !**passed)
+                .map(|(task, _)| (root.as_str(), task.as_str()))
+        })
+    }
+}
+
+fn operation_result(outcome: &str) -> Option<Value> {
+    let payload = if outcome
+        .strip_prefix('[')
+        .is_some_and(|body| body.starts_with(crate::tool_gate::LEGACY_UNGATED_MARKER))
+    {
+        outcome.split_once('\n')?.1
+    } else {
+        outcome
+    };
+    serde_json::from_str(payload).ok()
 }
 
 fn prepare(
@@ -219,6 +309,100 @@ mod tests {
     use super::*;
     use aos_ipc::{msg::Status, BusService};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn verification_tracks_attempted_tasks_on_edited_projects() {
+        let mut verification = WorkspaceVerification::default();
+        let verify = json!({"root":"/host/demo","task":"verify"});
+        let lint = json!({"root":"demo","task":"lint"});
+        let passed = r#"{"ok":true,"exit_code":0}"#;
+        let denied = r#"{"ok":false,"error":"confirmation denied or expired"}"#;
+        let applied = r#"{"ok":true,"applied":["/host/demo/main.rs"]}"#;
+        let restored = r#"{"ok":true,"restored":["/host/demo/main.rs"]}"#;
+
+        verification.observe("process.run", &verify, denied);
+        verification.observe("fs.apply_patch", &Value::Null, applied);
+        assert_eq!(verification.pending(), None);
+
+        verification.observe("process.run", &verify, denied);
+        verification.observe("process.run", &lint, passed);
+        assert_eq!(verification.pending(), Some(("demo", "verify")));
+
+        verification.observe("process.run", &verify, r#"{"ok":true,"exit_code":1}"#);
+        assert_eq!(verification.pending(), Some(("demo", "verify")));
+        verification.observe("process.run", &verify, passed);
+        assert_eq!(verification.pending(), None);
+
+        verification.observe("fs.undo_patch", &Value::Null, restored);
+        assert_eq!(verification.pending(), Some(("demo", "lint")));
+        verification.observe("process.run", &lint, passed);
+        assert_eq!(verification.pending(), Some(("demo", "verify")));
+    }
+
+    #[test]
+    fn lost_patch_reply_invalidates_only_checks_for_the_edited_workspace() {
+        let mut verification = WorkspaceVerification::default();
+        let passed = r#"{"ok":true,"exit_code":0}"#;
+        for root in ["demo", "other"] {
+            let paths = json!({"ok":true,"applied":[format!("/host/{root}/main.rs")]});
+            verification.observe("fs.apply_patch", &Value::Null, &paths.to_string());
+            let task = json!({"root":root,"task":"verify"});
+            verification.observe("process.run", &task, passed);
+        }
+        let args = json!({"hunks":[{"path":"/host/demo/main.rs","diff":"// updated"}]});
+        let denied = r#"{"ok":false,"error":"confirmation denied"}"#;
+        verification.observe("fs.apply_patch", &args, denied);
+        assert_eq!(verification.pending(), None);
+
+        let unknown = r#"{"ok":false,"execution_state":"unknown","retry_safe":false}"#;
+        verification.observe("fs.apply_patch", &args, unknown);
+        assert_eq!(verification.pending(), Some(("demo", "verify")));
+        let saved = serde_json::to_string(&verification).unwrap();
+        let mut resumed: WorkspaceVerification = serde_json::from_str(&saved).unwrap();
+        assert_eq!(resumed.pending(), Some(("demo", "verify")));
+        let task = json!({"root":"demo","task":"verify"});
+        resumed.observe("process.run", &task, passed);
+        assert_eq!(resumed.pending(), None);
+    }
+
+    #[test]
+    fn lost_undo_reply_has_no_paths_and_invalidates_all_tracked_checks() {
+        let mut verification = WorkspaceVerification::default();
+        let passed = r#"{"ok":true,"exit_code":0}"#;
+        let task = json!({"root":"demo","task":"verify"});
+        let paths = r#"{"ok":true,"applied":["/host/demo/main.rs"]}"#;
+        verification.observe("fs.apply_patch", &Value::Null, paths);
+        verification.observe("process.run", &task, passed);
+        let other = json!({"root":"other","task":"lint"});
+        let paths = r#"{"ok":true,"applied":["/host/other/lib.rs"]}"#;
+        verification.observe("fs.apply_patch", &Value::Null, paths);
+        verification.observe("process.run", &other, passed);
+        let args = json!({"undo_group_id":"previous"});
+        let unknown = r#"{"ok":false,"execution_state":"unknown","retry_safe":false}"#;
+        verification.observe("fs.undo_patch", &args, unknown);
+        assert_eq!(verification.pending(), Some(("demo", "verify")));
+        verification.observe("process.run", &task, passed);
+        assert_eq!(verification.pending(), Some(("other", "lint")));
+    }
+
+    #[test]
+    fn a_contradictory_execution_receipt_cannot_clear_a_pending_check() {
+        let mut verification = WorkspaceVerification::default();
+        let task = json!({"root":"demo","task":"verify"});
+        let paths = r#"{"ok":true,"applied":["/host/demo/main.rs"]}"#;
+        verification.observe("fs.apply_patch", &Value::Null, paths);
+        for outcome in [
+            r#"{"ok":true,"exit_code":0,"execution_state":"unknown"}"#,
+            r#"{"ok":true,"exit_code":0,"timed_out":true}"#,
+            r#"{"ok":true,"exit_code":0,"timed_out":"false"}"#,
+        ] {
+            verification.observe("process.run", &task, outcome);
+            assert_eq!(verification.pending(), Some(("demo", "verify")));
+        }
+        let passed = r#"{"ok":true,"exit_code":0,"timed_out":false}"#;
+        verification.observe("process.run", &task, passed);
+        assert_eq!(verification.pending(), None);
+    }
 
     #[tokio::test]
     async fn transport_preserves_runtime_identity_grants_and_host_refusals() {
