@@ -15,6 +15,7 @@ pub mod workspace_execution;
 pub mod workspace_inventory;
 pub mod workspace_debug;
 pub mod workspace_refactor;
+pub mod workspace_brain;
 
 use crate::subsystem::PlatformSubsystem;
 use aos_ipc::BusService;

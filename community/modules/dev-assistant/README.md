@@ -1,7 +1,52 @@
 # Dev Assistant (reference module)
 
 **License:** MIT (community tree)  
-**Version:** 0.5.0 — host API 5, DeclUI contract 2, ext-rt 1.1.0.
+**Version:** 0.5.1 - host API 5, DeclUI contract 2, ext-rt 1.1.0.
+
+## Akasha Brain pilot
+
+Configure the trusted Brain installation as `akasha_brain` in
+`var/mcp/brain-pilot.yaml`, using absolute paths for your installation.
+The configured project must exactly match the bound workspace. Use this file
+for the scoped profile so its tools are available through Dev Assistant only.
+
+```yaml
+servers:
+  akasha_brain:
+    command: C:/apps/akasha-brain/.venv/Scripts/python.exe
+    args:
+      - C:/apps/akasha-brain/scripts/akasha-mcp.py
+      - --host-pilot
+      - --project
+      - C:/pilot/project
+      - --runs
+      - C:/pilot/proposals
+      - --python-runtime
+      - C:/apps/akasha-brain/python-portable
+```
+
+See the [shared Windows pilot](https://github.com/azerothl/akasha-brain/blob/main/docs/mcp-host-pilot.md)
+for Windows Sandbox prerequisites and the disposable project.
+
+Add `mcp.use:akasha_brain` and the workspace's exact `fs.read:/host/<id>/**`
+capability to the locally packaged module and approve them through the ordinary
+capability review. Follow the existing host MCP network mode policy. Remove
+the profile or revoke the capability to disable the connector.
+
+In Dev Assistant, enter relative target and test paths. Put each extra test
+input on its own line. Keep the proposal ID from **Test in Brain**, then use
+**Refresh the Brain proposal** with the same workspace to review the verdict
+and diff. Refresh after reconnecting, never resubmit to check the outcome.
+`current_status` shows the latest application state when available; the raw
+preparation `status` can stay `awaiting_approval` even after application.
+
+Only for `current_status: awaiting_approval`, compare the workspace, target,
+test, expiry and diff with **Project Proposal** in the standalone Brain
+desktop using the reported proposal path. Only a human there can approve.
+The SHA-256 covers the exact UTF-8 diff, not an approval token. Stop on
+any error, `expired`, `stale_target` or `application_in_doubt`. After a
+manual application, refresh the same ID and verify `applied` and the file
+contents on the disposable project. Never reapply on reconnect.
 
 Optional script module for bound host projects. It is not installed by default.
 Copy to `var/modules/src/dev-assistant/`, package with the rebuilt host/runtime,

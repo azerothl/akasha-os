@@ -941,6 +941,9 @@ mod tests {
         for name in ["studio_project", "studio_memory_update", "inspect", "inventory", "read_safe", "debug_start", "debug_request", "debug_stop", "refactor_review", "refactor_apply", "refactor_undo"] {
             assert!(doc.referenced_tools().contains(&format!("dev-assistant.{name}")));
         }
+        for name in ["dev-assistant.brain_prepare", "dev-assistant.brain_status"] {
+            assert!(doc.referenced_tools().iter().any(|tool| tool == name));
+        }
     }
     use super::*;
 

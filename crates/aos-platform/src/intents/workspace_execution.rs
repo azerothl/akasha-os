@@ -13,6 +13,8 @@ pub fn register(svc: &mut BusService, sub: Arc<PlatformSubsystem>) {
         "workspace.inspect",
         "workspace.inventory",
         "workspace.read",
+        "brain.prepare",
+        "brain.status",
         "refactor.create",
         "refactor.submit",
         "refactor.review",
@@ -98,6 +100,10 @@ pub async fn dispatch(
     caps: &[String],
     trace: &str,
 ) -> Result<Value, String> {
+    if matches!(intent, "brain.prepare" | "brain.status") {
+        return crate::intents::workspace_brain::dispatch(sub, intent, args, actor, caps, trace)
+            .await;
+    }
     if matches!(
         intent,
         "workspace.inspect" | "workspace.inventory" | "workspace.read"
