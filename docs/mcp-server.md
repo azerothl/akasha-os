@@ -9,6 +9,8 @@ running. This is the reverse of Akasha’s existing MCP *client*
 
 Binary: `bin/aos-mcpd` (crate `aos-mcp`). Not started by `aos-session`.
 
+For one coding brief in Codex, ZCode or Claude Code without exposing memory, use [coding mode](coding-mcp.md) instead.
+
 ## Prerequisites
 
 1. Akasha OS Preview is running (bus listening — default `127.0.0.1:24701`).

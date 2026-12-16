@@ -3,13 +3,16 @@ use aos_ipc::{BusClient, BusService, Status};
 use aos_proto::{AgentOutputEvent, AgentState, InferRequest, TokenEvent};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 
 #[tokio::test]
 async fn definition_uses_one_inference_and_only_conversational_actions() {
-    run_definition("Définis un hexagone en une phrase.", false).await;
-    run_definition("Qu'est-ce qu'un hexagone ?", false).await;
+    // Keep both specs live at once: each worker must see its own statement.
+    tokio::join!(
+        run_definition("Définis un hexagone en une phrase.", false),
+        run_definition("Qu'est-ce qu'un hexagone ?", false),
+    );
 }
 
 #[tokio::test]
@@ -119,12 +122,12 @@ async fn run_definition(statement: &str, steer: bool) {
     .unwrap();
 
     let id = "agent-definition-test";
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let home = std::env::temp_dir().join(format!("aos-definition-{}-{stamp}", std::process::id()));
-    std::fs::create_dir(&home).unwrap();
+    // Parallel test cases can observe the same clock tick in this process.
+    let tempdir = tempfile::Builder::new()
+        .prefix("aos-definition-")
+        .tempdir()
+        .unwrap();
+    let home = tempdir.path();
     let spec = serde_json::json!({
         "agent_id": id,
         "goal": {"statement": statement},
@@ -136,8 +139,8 @@ async fn run_definition(statement: &str, steer: bool) {
     command
         .args(["--agent-id", id, "--bus", &address, "--spec-path"])
         .arg(&spec_path)
-        .current_dir(&home)
-        .env("AOS_HOME", &home)
+        .current_dir(home)
+        .env("AOS_HOME", home)
         .kill_on_drop(true);
     let mut child = command.spawn().unwrap();
     if steer {
@@ -209,7 +212,5 @@ async fn run_definition(statement: &str, steer: bool) {
     }
     service.abort();
     broker.abort();
-    let home = home.canonicalize().unwrap();
-    assert!(home.starts_with(std::env::temp_dir().canonicalize().unwrap()));
-    std::fs::remove_dir_all(home).unwrap();
+    tempdir.close().unwrap();
 }
