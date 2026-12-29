@@ -443,9 +443,11 @@ pub fn append_sources_footer(summary: &str, sources: &[AgentSource]) -> String {
     if lower.contains("## sources") {
         return summary.to_string();
     }
-    let missing: Vec<&AgentSource> = sources
+    // Keep the original marker numbers when some URLs already appear inline.
+    let missing: Vec<_> = sources
         .iter()
-        .filter(|s| {
+        .enumerate()
+        .filter(|(_, s)| {
             let loc = s.locator.trim();
             !loc.is_empty() && !summary.contains(loc)
         })
@@ -460,7 +462,7 @@ pub fn append_sources_footer(summary: &str, sources: &[AgentSource]) -> String {
         out.push_str("\n\n");
     }
     out.push_str("## Sources\n\n");
-    for (i, s) in missing.iter().enumerate() {
+    for (i, s) in missing {
         let n = i + 1;
         let title = source_label(s);
         let locator = s.locator.trim();
@@ -556,13 +558,27 @@ fn join_body_suffix(body: &str, suffix: &str) -> String {
     format!("{body}{suffix}")
 }
 
+fn starts_web_url(text: &str) -> bool {
+    ["https://", "http://"].iter().any(|prefix| {
+        text.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
+}
+
 fn split_sentences(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut in_url = false;
     for (k, (idx, ch)) in chars.iter().enumerate() {
+        // A host, extension or query delimiter is not a sentence boundary.
+        if ch.is_whitespace() || matches!(ch, '>' | '"' | '»' | '”' | '’' | '`') {
+            in_url = false;
+        } else if matches!(ch, 'h' | 'H') && starts_web_url(&text[*idx..]) {
+            in_url = true;
+        }
         let is_end = matches!(ch, '.' | '!' | '?' | '。' | '！' | '？');
-        if !is_end {
+        if !is_end || *idx < start {
             continue;
         }
         // Skip decimal-like 3.14
@@ -581,12 +597,18 @@ fn split_sentences(text: &str) -> Vec<String> {
         let end = idx + ch.len_utf8();
         // Include following closing quotes/parens
         let mut end = end;
-        for (j, c) in text[end..].char_indices() {
+        for c in text[end..].chars() {
             if matches!(c, '"' | '\'' | '»' | ')' | ']' | '”') {
-                end = end + j + c.len_utf8();
+                end += c.len_utf8();
             } else {
                 break;
             }
+        }
+        // A final stop (also after a wrapped link) still ends a sentence.
+        // Internal URL punctuation, including dots before a path or a query,
+        // has more non-whitespace characters in the same token.
+        if in_url && end < text.len() && !text[end..].starts_with(char::is_whitespace) {
+            continue;
         }
         let sent = text[start..end].trim();
         if !sent.is_empty() {
@@ -638,6 +660,13 @@ fn insert_markers_before_trailing_punct(sentence: &str, markers: &[usize]) -> St
     let marker_str: String = sorted.iter().map(|n| format!("[{n}]")).collect();
 
     let trimmed = sentence.trim_end();
+    // Keep a trailing URL (including its path or query) byte-for-byte intact.
+    if trimmed.split_whitespace().next_back().is_some_and(|word| {
+        word.char_indices()
+            .any(|(i, ch)| matches!(ch, 'h' | 'H') && starts_web_url(&word[i..]))
+    }) {
+        return format!("{trimmed} {marker_str}");
+    }
     let mut cut = trimmed.len();
     while cut > 0 {
         let c = trimmed[..cut].chars().last().unwrap();
@@ -815,6 +844,68 @@ mod tests {
         assert!(out.contains("[1]"), "expected [1] in: {out}");
         assert!(out.contains("[2]"), "expected [2] in: {out}");
         assert!(!out.contains("## Sources"));
+    }
+
+    #[test]
+    fn inline_source_urls_survive_sentence_annotation() {
+        let first = "https://example.test/docs/phase-p4.md?lang=fr&rev=1.2#runtime";
+        let second = "http://docs.example.test/other/phase-p4.md";
+        let sources = [
+            src_snip("web", "Runtime WASM", first, "runtime WASM sandbox isolation"),
+            src_snip("web", "Module sandbox", second, "module sandbox isolation"),
+        ];
+        let summary =
+            format!("Runtime WASM sandbox isolation [1]. Sources: {first} [1], {second} [2]");
+        let out = finalize_summary_with_sources(&summary, &sources);
+        let (body, footer) = split_off_sources_section(&out);
+        for url in [first, second] {
+            assert!(body.contains(url), "{out}");
+        }
+        assert!(footer.is_empty(), "inline URLs should not be duplicated: {out}");
+        assert!(!body.contains(".md["), "{out}");
+        assert!(body.contains("[1]"), "{out}");
+    }
+
+    #[test]
+    fn missing_links_keep_their_original_citation_numbers() {
+        let sources = [
+            src("web", "Alpha", "https://example.test/a"),
+            src("web", "Beta", "https://example.test/b"),
+        ];
+        let out = append_sources_footer("See https://example.test/a and [2]", &sources);
+        assert!(out.contains("2. [Beta](https://example.test/b)"));
+        assert!(!out.contains("[Alpha]"));
+    }
+
+    #[test]
+    fn link_at_sentence_boundary_keeps_the_citation_on_the_supported_claim() {
+        let url = "https://example.test/doc.md?topic=wasm";
+        let source = src_snip("web", "Runtime WASM", url, "runtime WASM sandbox isolation");
+        for (open, close) in [
+            ("<", ">"),
+            ("\"", "\""),
+            ("“", "”"),
+            ("'", "'"),
+            ("(", ")"),
+            ("", ""),
+        ] {
+            let first = format!("Runtime WASM sandbox isolation {open}{url}{close}.");
+            let second = "Bananas grow in tropical climates.";
+            let body = format!("{first} {second}");
+            assert_eq!(split_sentences(&body), [first.as_str(), second]);
+            let out = annotate_with_citation_markers(&body, std::slice::from_ref(&source));
+            assert!(out.contains(url), "{out}");
+            assert!(out.contains("[1]") && out.ends_with(second), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_link_at_the_end_of_a_sentence_stays_separate_from_its_marker() {
+        let url = "https://docs.example.test/module.html?q=wasm";
+        let source = src_snip("web", "Runtime WASM", url, "runtime WASM sandbox isolation");
+        let body = format!("Runtime WASM sandbox isolation {url}");
+        let marked = annotate_with_citation_markers(&body, &[source]);
+        assert_eq!(marked, format!("{body} [1]"));
     }
 
     #[test]

@@ -141,9 +141,8 @@ impl WorkspaceVerification {
             }
             return;
         }
-        if result["ok"] != true {
-            return;
-        }
+        // A later write or saving the undo log can fail after files changed.
+        // Invalidate only the reported paths, even for a partial failure.
         if let Some(paths) = result[paths_key].as_array() {
             for root in paths.iter().filter_map(|path| project_path(path.as_str()?)) {
                 self.invalidate(root);
@@ -337,6 +336,30 @@ mod tests {
         assert_eq!(verification.pending(), Some(("demo", "lint")));
         verification.observe("process.run", &lint, passed);
         assert_eq!(verification.pending(), Some(("demo", "verify")));
+    }
+
+    #[test]
+    fn partial_patch_or_undo_invalidates_checks_only_for_changed_projects() {
+        for (action, key) in [("fs.apply_patch", "applied"), ("fs.undo_patch", "restored")] {
+            let mut verification = WorkspaceVerification::default();
+            let passed = r#"{"ok":true,"exit_code":0}"#;
+            for root in ["demo", "other"] {
+                let paths = json!({"ok":true,"applied":[format!("/host/{root}/a.rs")]});
+                verification.observe("fs.apply_patch", &Value::Null, &paths.to_string());
+                let task = json!({"root":root,"task":"verify"});
+                verification.observe("process.run", &task, passed);
+            }
+            let mut failure = json!({"ok":false, (key):[]});
+            verification.observe(action, &Value::Null, &failure.to_string());
+            assert_eq!(verification.pending(), None);
+
+            failure[key] = json!(["/host/demo/a.rs"]);
+            verification.observe(action, &Value::Null, &failure.to_string());
+            assert_eq!(verification.pending(), Some(("demo", "verify")));
+            let task = json!({"root":"demo","task":"verify"});
+            verification.observe("process.run", &task, passed);
+            assert_eq!(verification.pending(), None);
+        }
     }
 
     #[test]
