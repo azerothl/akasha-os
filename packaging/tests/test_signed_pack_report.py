@@ -36,8 +36,8 @@ class SignedPackReportTests(unittest.TestCase):
         pinned.write_bytes(self.public)
         self.optional = {"canvas", "create", "illustration-studio"}
 
-    def stage(self, platform="windows-x64"):
-        dist = self.root / platform
+    def stage(self, platform="windows-x64", tag="v1"):
+        dist = self.root / tag / platform
         self.package = dist / f"AgentOS-Preview-1-{platform}"
         shared = self.package / "share/modules"
         shared.mkdir(parents=True)
@@ -60,7 +60,7 @@ class SignedPackReportTests(unittest.TestCase):
             input_hash = hashlib.sha256(module.encode()).hexdigest()
             name = f"aos-module-{module}-{platform}-{input_hash}.zip"
             sha, size = create_archive(package, self.packs / name)
-            url = f"https://github.com/example/project/releases/download/v1/{name}"
+            url = f"https://github.com/example/project/releases/download/{tag}/{name}"
             index += f'  - name: {module}\n    version: "1.0.0"\n    hash: sha256:{digest}\n'
             index = replace_module_metadata(index, module, "1.0.0", digest, 1, platform,
                                             url, sha, size, input_hash)
@@ -75,7 +75,7 @@ class SignedPackReportTests(unittest.TestCase):
         self.build_archive(platform)
         self.report = dist / "report.json"
         self.env = os.environ | {
-            "AOS_MODULE_PACK_RELEASE_TAG": "v1", "GITHUB_REPOSITORY": "example/project",
+            "AOS_MODULE_PACK_RELEASE_TAG": tag, "GITHUB_REPOSITORY": "example/project",
             "AOS_OPTIONAL_MODULES": ",".join(sorted(self.optional)),
             "AOS_RELEASE_COST_COMPONENT_ZIPS": "false",
         }
@@ -122,6 +122,33 @@ class SignedPackReportTests(unittest.TestCase):
                     {p["module"]: (p["asset"], p["sha256"], p["bytes"], p["optional"])
                      for p in report["module_packs"]}, self.expected,
                 )
+
+    def test_comparator_accepts_reports_produced_from_signed_archives(self):
+        from compare_module_releases import PLATFORMS, compare
+
+        log = self.root / "dist/module-reuse/report.json"
+        log.parent.mkdir(parents=True)
+        for run, mode in (("1", "off"), ("2", "require")):
+            for platform in sorted(PLATFORMS):
+                self.stage(platform, tag="v" + run)
+                self.env.update(GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=run * 40,
+                                AOS_MODULE_REUSE_MODE=mode)
+                decisions = []
+                for module, (_, digest, _, _) in self.expected.items():
+                    row = dict(module=module, platform=platform, mode=mode, outcome="build",
+                               input_sha256=hashlib.sha256(module.encode()).hexdigest())
+                    if mode == "require":
+                        row.update(outcome="restored", source_release="v1", archive_sha256="sha256:" + digest)
+                    decisions.append(row)
+                log.write_text(json.dumps(decisions))
+                self.report = self.archive.parent / f"release-cost-{platform}.json"
+                result = self.run_report()
+                self.assertEqual(result.returncode, 0, result.stderr)
+        comparison = compare(self.root / "v1", self.root / "v2")
+        for platform in PLATFORMS:
+            row = comparison["platforms"][platform]
+            self.assertEqual(row["restored_packs"].keys(), MODULES)
+            self.assertIn("wasm-build", row["missing_timings"])
 
     def test_archive_content_must_match_export_even_if_staging_is_intact(self):
         for platform, relative, replacement in (

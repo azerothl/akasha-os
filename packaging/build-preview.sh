@@ -83,6 +83,7 @@ if [ "$SKIP_BUILD" != "1" ]; then
   aos_release_cost_end
   module_was_restored() { grep -qxF "$1" "${ROOT}/dist/module-reuse/restored.txt"; }
   aos_release_cost_start "wasm-modules"
+  aos_release_cost_start "wasm-build"
   if ! module_was_restored notes; then
     echo "== notes module =="
     if command -v pwsh >/dev/null 2>&1; then
@@ -177,6 +178,7 @@ EOF
       sync_module_wasm "ext-rt" "${WASM_EXT}"
     fi
   fi
+  aos_release_cost_end
   if [ -n "${AOS_MODULE_PACK_RELEASE_TAG:-}" ]; then
     aos_release_cost_start "module-pack-archives"
     python3 "${ROOT}/packaging/module_pack_release.py"

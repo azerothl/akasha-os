@@ -91,6 +91,7 @@ if (-not $SkipBuild) {
     $reusedModules = @(Get-Content (Join-Path $root "dist/module-reuse/restored.txt"))
     Stop-ReleaseCostPhase
     Start-ReleaseCostPhase "wasm-modules"
+    Start-ReleaseCostPhase "wasm-build"
     if ($reusedModules -notcontains "notes") {
         Write-Host "== package notes module =="
         pwsh -NoProfile -File (Join-Path $root "modules\build-notes.ps1")
@@ -125,6 +126,7 @@ if (-not $SkipBuild) {
     bash $illustBuild
     if ($LASTEXITCODE -ne 0) { throw "build-illustration-studio.sh failed ($LASTEXITCODE)" }
     }
+    Stop-ReleaseCostPhase
     if ($env:AOS_MODULE_PACK_RELEASE_TAG) {
         Start-ReleaseCostPhase "module-pack-archives"
         python (Join-Path $root "packaging\module_pack_release.py")
