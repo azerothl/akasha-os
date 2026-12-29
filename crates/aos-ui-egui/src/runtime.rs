@@ -59,6 +59,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+mod direct_chat;
+
 /// Coalesce : un seul `mem.extract` à la fois (fire-and-forget).
 static MEM_EXTRACT_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -603,11 +605,12 @@ async fn handle_cmd(bus: Arc<BusClient>, evt_tx: Sender<Evt>, egui_ctx: egui::Co
             }
 
             let local_reply = if !deep_thinking && images.is_empty() && documents.is_empty() {
-                aos_proto::local_price::price_reply(&user_text)
+                direct_chat::price(&user_text, &history)
             } else {
                 None
             };
-            if let Some(reply) = local_reply {
+            if let Some((reply, route)) = local_reply {
+                direct_chat::trace(&bus, &session_id, route, 0).await;
                 let text = reply.into_text();
                 let _ = bus
                     .call::<ChatSessionAppendRequest, aos_proto::ChatSessionMessage>(
@@ -738,14 +741,16 @@ async fn handle_cmd(bus: Arc<BusClient>, evt_tx: Sender<Evt>, egui_ctx: egui::Co
                 }
             }
 
-            let brief_definition = !deep_thinking
-                && !canvas_open
-                && !illustration_open
-                && images.is_empty()
-                && documents.is_empty()
-                && aos_agent::assess::is_brief_definition(&user_text);
-            let system = if brief_definition {
-                aos_agent::assess::BRIEF_DEFINITION_INSTRUCTION.into()
+            let direct = if !deep_thinking && !canvas_open && !illustration_open
+                && images.is_empty() && documents.is_empty()
+            {
+                direct_chat::question(&user_text)
+            } else {
+                None
+            };
+            let system = if let Some((route, instruction)) = direct {
+                direct_chat::trace(&bus, &session_id, route, 1).await;
+                instruction.into()
             } else {
                 let mem_block = bus
                     .call::<MemContextRequest, MemContextResponse>(
@@ -790,7 +795,7 @@ async fn handle_cmd(bus: Arc<BusClient>, evt_tx: Sender<Evt>, egui_ctx: egui::Co
                 content: system,
             }];
             let history_for_consider = history.clone();
-            if brief_definition {
+            if direct.is_some() {
                 messages.push(ChatMessage {
                     role: "user".into(),
                     content: user_text.clone(),
@@ -884,7 +889,7 @@ async fn handle_cmd(bus: Arc<BusClient>, evt_tx: Sender<Evt>, egui_ctx: egui::Co
                             return;
                         }
 
-                        let canvas_exported = if brief_definition {
+                        let canvas_exported = if direct.is_some() {
                             Vec::new()
                         } else {
                             bus.call::<(), Vec<aos_proto::ModuleInfo>>("module.list", &(), vec![])
@@ -892,7 +897,7 @@ async fn handle_cmd(bus: Arc<BusClient>, evt_tx: Sender<Evt>, egui_ctx: egui::Co
                                 .map(|list| aos_agent::tools::canvas_tools_from_module_list(&list))
                                 .unwrap_or_default()
                         };
-                        let mut delegate = if brief_definition {
+                        let mut delegate = if direct.is_some() {
                             None
                         } else {
                             chat_delegate_agent_spec(

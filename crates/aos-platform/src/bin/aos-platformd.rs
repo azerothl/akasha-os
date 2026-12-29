@@ -3241,23 +3241,35 @@ async fn main() {
                         } else {
                             req.actor.clone()
                         };
-                        let key = s
-                            .secrets
-                            .lock()
-                            .unwrap()
-                            .get("brave_search_api_key", "service:platformd")
-                            .ok();
-                        let search_res = {
-                            let mut net = s.net.lock().unwrap();
+                        // reqwest::blocking creates its own runtime. Keep it and
+                        // both synchronous locks off the async bus executor.
+                        let host = s.clone();
+                        let caller = actor.clone();
+                        let query = req.query.clone();
+                        let search_res = tokio::task::spawn_blocking(move || {
+                            let key = host
+                                .secrets
+                                .lock()
+                                .unwrap()
+                                .get("brave_search_api_key", "service:platformd")
+                                .ok();
+                            let mut net = host.net.lock().unwrap();
                             aos_platform::net_services::web_search(
                                 &mut net,
-                                &actor,
+                                &caller,
                                 &req.caps,
-                                &req.query,
+                                &query,
                                 req.max_results,
                                 key.as_deref(),
                                 &req.engine,
                             )
+                        })
+                        .await;
+                        let Ok(search_res) = search_res else {
+                            let _ = ctx
+                                .respond_error(aos_ipc::msg::Status::InternalError, "web.search worker failed")
+                                .await;
+                            return;
                         };
                         match search_res {
                             Ok(resp) => {
