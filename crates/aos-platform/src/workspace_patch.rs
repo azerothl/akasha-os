@@ -287,81 +287,116 @@ fn new_undo_group_id() -> String {
     format!("undo-{ms}-{}", std::process::id())
 }
 
-/// Minimal unified-diff apply (single file, text). Supports `@@` hunks.
+/// Apply one file's unified diff. Full replacements require explicit replace_all.
 pub fn apply_unified_diff(original: &str, diff: &str) -> Result<String, String> {
-    let orig_lines: Vec<&str> = if original.is_empty() {
-        Vec::new()
+    let source: Vec<_> = original.split_inclusive('\n').collect();
+    let newline = if source.first().is_some_and(|s| s.ends_with("\r\n")) {
+        "\r\n"
     } else {
-        original.lines().collect()
+        "\n"
     };
-    let mut out: Vec<String> = Vec::new();
-    let mut src_idx: usize = 0;
-    let mut saw_hunk = false;
-
-    for line in diff.lines() {
-        if line.starts_with("---") || line.starts_with("+++") || line.starts_with("diff ") {
-            continue;
-        }
-        if line.starts_with("@@") {
-            saw_hunk = true;
-            // Parse `@@ -old_start,old_count +new_start,new_count @@`
-            let old_start = parse_hunk_old_start(line).unwrap_or(1);
-            let target = old_start.saturating_sub(1);
-            while src_idx < target && src_idx < orig_lines.len() {
-                out.push(orig_lines[src_idx].to_string());
-                src_idx += 1;
-            }
-            continue;
-        }
-        if !saw_hunk {
-            // Treat whole body as replacement if no hunk headers.
-            return Ok(diff.to_string());
-        }
-        if line.starts_with('+') && !line.starts_with("+++") {
-            out.push(line[1..].to_string());
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            if src_idx >= orig_lines.len() {
-                return Err("diff retire au-delà de la fin du fichier".into());
-            }
-            src_idx += 1;
-        } else if let Some(rest) = line.strip_prefix(' ') {
-            if src_idx >= orig_lines.len() || orig_lines[src_idx] != rest {
-                return Err(format!(
-                    "contexte mismatch ligne {}",
-                    src_idx.saturating_add(1)
-                ));
-            }
-            out.push(rest.to_string());
-            src_idx += 1;
-        } else if line.is_empty() || line == "\\ No newline at end of file" {
-            continue;
-        } else {
-            return Err(format!("ligne de diff invalide: {line}"));
-        }
+    let mut lines = diff.lines().peekable();
+    lines.next_if(|s| s.starts_with("diff --git "));
+    lines.next_if(|s| s.starts_with("index "));
+    if lines.next_if(|s| s.starts_with("--- ")).is_some() {
+        lines
+            .next_if(|s| s.starts_with("+++ "))
+            .ok_or("en-tête de fichier incomplet")?;
     }
 
-    while src_idx < orig_lines.len() {
-        out.push(orig_lines[src_idx].to_string());
-        src_idx += 1;
-    }
+    let mut out: Vec<(&str, &str)> = Vec::new();
+    let mut cursor = 0;
+    let mut changed = false;
+    while let Some(header) = lines.next() {
+        let ((start, removed), (target, added)) =
+            parse_hunk_header(header).ok_or("en-tête de diff invalide")?;
+        let gap = source
+            .get(cursor..start)
+            .ok_or("position de diff invalide")?;
+        out.extend(gap.iter().map(|&s| (s, "")));
+        cursor = start;
+        if out.len() != target {
+            return Err("position cible incohérente".into());
+        }
 
-    let mut s = out.join("\n");
-    if (original.ends_with('\n') || (!original.is_empty() && saw_hunk))
-        && !s.ends_with('\n')
-        && !out.is_empty()
+        let mut edited = false;
+        while cursor - start < removed || out.len() - target < added {
+            let line = lines.next().ok_or("diff tronqué")?;
+            let no_eol = lines.next_if_eq(&"\\ No newline at end of file").is_some();
+            if let Some(text) = line.strip_prefix('+') {
+                out.push((text, if no_eol { "" } else { newline }));
+                edited = true;
+            } else if let Some(text) = line.strip_prefix(['-', ' ']) {
+                let current = source
+                    .get(cursor)
+                    .ok_or("diff au-delà de la fin du fichier")?;
+                let body = current
+                    .strip_suffix("\r\n")
+                    .or_else(|| current.strip_suffix('\n'))
+                    .unwrap_or(current);
+                if body != text || (no_eol && current.ends_with('\n')) {
+                    return Err(format!("contenu différent ligne {}", cursor + 1));
+                }
+                if line.starts_with(' ') {
+                    out.push((current, ""));
+                } else {
+                    edited = true;
+                }
+                cursor += 1;
+            } else {
+                return Err("ligne de diff invalide".into());
+            }
+            if cursor - start > removed || out.len() - target > added {
+                return Err("nombre de lignes incohérent".into());
+            }
+        }
+        if !edited {
+            return Err("bloc sans modification".into());
+        }
+        changed = true;
+    }
+    if !changed {
+        return Err("diff sans bloc de modification".into());
+    }
+    out.extend(source[cursor..].iter().map(|&s| (s, "")));
+    if out
+        .iter()
+        .rev()
+        .skip(1)
+        .any(|(s, end)| end.is_empty() && !s.ends_with('\n'))
     {
-        s.push('\n');
+        return Err("fin de ligne manquante avant la fin du fichier".into());
     }
-    Ok(s)
+    Ok(out.into_iter().flat_map(|(s, end)| [s, end]).collect())
 }
 
-fn parse_hunk_old_start(header: &str) -> Option<usize> {
-    // @@ -12,3 +12,4 @@
-    let rest = header.strip_prefix("@@")?;
-    let minus = rest.find('-')?;
-    let after = &rest[minus + 1..];
-    let end = after.find([',', ' '])?;
-    after[..end].parse().ok()
+type HunkRange = (usize, usize);
+
+fn parse_hunk_header(header: &str) -> Option<(HunkRange, HunkRange)> {
+    fn range(s: &str) -> Option<HunkRange> {
+        let (start, count) = s.split_once(',').unwrap_or((s, "1"));
+        if !start
+            .bytes()
+            .chain(count.bytes())
+            .all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let start = start.parse::<usize>().ok()?;
+        let count = count.parse().ok()?;
+        // A zero-length range names the line just before the insertion.
+        Some((
+            if count == 0 {
+                start
+            } else {
+                start.checked_sub(1)?
+            },
+            count,
+        ))
+    }
+    let (ranges, _) = header.strip_prefix("@@ -")?.split_once(" @@")?;
+    let (old, new) = ranges.split_once(" +")?;
+    Some((range(old)?, range(new)?))
 }
 
 #[cfg(test)]
@@ -430,5 +465,74 @@ mod tests {
         let diff = "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n";
         let out = apply_unified_diff(orig, diff).unwrap();
         assert_eq!(out, "a\nB\nc\n");
+    }
+
+    #[test]
+    fn rejects_invalid_or_stale_diffs() {
+        for diff in [
+            "whole new content",
+            "--- a/f\n+++ b/f\n",
+            "@@ -oops +1 @@\n-a\n+A",
+            "@@ -1 +1 @@\n-stale\n+A",
+            "@@ -1 +1 @@\n-a",
+            "@@ -1 +1 @@\n-a\n+A\n+extra",
+            "@@ -1 +2 @@\n-a\n+A",
+            "@@ -4,0 +5 @@\n+extra",
+            "@@ -1 +1 @@\n-a\n+A\n@@ -1 +1 @@\n-a\n+B",
+            "@@ -1 +1 @@\n-a\n+A\n\\ No newline at end of file",
+            "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+A",
+        ] {
+            assert!(apply_unified_diff("a\nb\n", diff).is_err(), "{diff}");
+        }
+    }
+
+    #[test]
+    fn handles_ranges_line_endings_and_header_like_content() {
+        let diff = "diff --git a/f b/f\nindex 000..111 100644\n--- a/f\n+++ b/f\n\
+                    @@ -1,0 +2 @@\n+insert\n@@ -3 +4 @@ section\n--- removed\n+++ added\n";
+        let result = apply_unified_diff("a\r\nb\r\n-- removed\r\nlast", diff).unwrap();
+        assert_eq!(result, "a\r\ninsert\r\nb\r\n++ added\r\nlast");
+        let diff = "@@ -0,0 +1 @@\n+only\n\\ No newline at end of file";
+        assert_eq!(apply_unified_diff("", diff).unwrap(), "only");
+        let diff = "@@ -1 +0,0 @@\n-only\n\\ No newline at end of file";
+        assert_eq!(apply_unified_diff("only", diff).unwrap(), "");
+    }
+
+    #[test]
+    fn stale_second_file_aborts_before_any_write() {
+        let root = temp_root("stale");
+        let proj = root.join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        for path in ["a", "b"] {
+            fs::write(proj.join(path), "old\n").unwrap();
+        }
+        let sessions = root.join("sessions");
+        let mut binds = WorkspaceBindManager::open(&sessions).unwrap();
+        let info = binds
+            .bind(proj.to_str().unwrap(), Some("patch-ws"), "agent:t")
+            .unwrap();
+        let mut patches = WorkspacePatchManager::open(&sessions).unwrap();
+        let resp = patches.apply(
+            &binds,
+            &FsApplyPatchRequest {
+                hunks: [("a", "old"), ("b", "stale")]
+                    .into_iter()
+                    .map(|(name, before)| FsPatchHunk {
+                        path: format!("{}/{name}", info.vfs_root),
+                        diff: format!("@@ -1 +1 @@\n-{before}\n+new\n"),
+                        replace_all: false,
+                    })
+                    .collect(),
+                actor: "agent:t".into(),
+                caps: fs_caps(&info.workspace_id),
+                trace_id: "t".into(),
+                undo_group_id: None,
+            },
+        );
+        assert!(!resp.ok && resp.applied.is_empty() && resp.undo_group_id.is_none());
+        for path in ["a", "b"] {
+            assert_eq!(fs::read_to_string(proj.join(path)).unwrap(), "old\n");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }
