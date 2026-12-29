@@ -8,11 +8,12 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 import time
 import zipfile
-from pathlib import Path
-from typing import Iterable
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO, Iterable
 
 
 MODULES = ("notes", "tasks", "ext-rt", "canvas", "create", "illustration-studio")
@@ -46,7 +47,26 @@ def tree_files(root: Path) -> Iterable[tuple[str, Path, int]]:
             yield path.relative_to(root).as_posix(), path, path.stat().st_size
 
 
-def read_archive(path: Path) -> tuple[int, dict[str, int], dict[str, int], dict[str, int], list[str]]:
+def read_archive(
+    path: Path, module_files: dict[str, str] | None = None,
+) -> tuple[int, dict[str, int], dict[str, int], dict[str, int], list[str]]:
+    # Hash only module files during the existing traversal, including on tar.gz.
+    # Do not unpack a platform archive or re-read the large native binaries.
+    def module_path(name: str, regular: bool) -> str | None:
+        if module_files is None:
+            return None
+        member = PurePosixPath(name.replace("\\", "/"))
+        if member.is_absolute() or ".." in member.parts:
+            raise SystemExit(f"invalid Preview archive path: {name}")
+        key = member.as_posix()
+        if "/share/modules/" not in "/" + key.casefold():
+            return None
+        if not regular:
+            raise SystemExit(f"unexpected link in Preview modules: {key}")
+        if key in module_files:
+            raise SystemExit(f"duplicate Preview archive member: {key}")
+        return key
+
     raw_sizes: dict[str, int] = {}
     compressed_sizes: dict[str, int] = {}
     counts: dict[str, int] = {}
@@ -56,6 +76,10 @@ def read_archive(path: Path) -> tuple[int, dict[str, int], dict[str, int], dict[
             for info in archive.infolist():
                 if info.is_dir():
                     continue
+                member = module_path(info.filename, not stat.S_ISLNK(info.external_attr >> 16))
+                if member and module_files is not None:
+                    with archive.open(info) as source:
+                        module_files[member] = sha256_stream(source)
                 key = component_for(info.filename)
                 raw_sizes[key] = raw_sizes.get(key, 0) + info.file_size
                 compressed_sizes[key] = compressed_sizes.get(key, 0) + info.compress_size
@@ -70,6 +94,12 @@ def read_archive(path: Path) -> tuple[int, dict[str, int], dict[str, int], dict[
 
     with tarfile.open(path, "r:*") as archive:
         for info in archive:
+            if info.isdir():
+                continue
+            member = module_path(info.name, info.isfile())
+            if member and module_files is not None:
+                with archive.extractfile(info) as source:
+                    module_files[member] = sha256_stream(source)
             if not info.isfile():
                 continue
             key = component_for(info.name)
@@ -93,16 +123,21 @@ def isolated_zip_size(files: list[tuple[str, Path, int]]) -> int:
         archive_path.unlink(missing_ok=True)
 
 
-def sha256_file(path: Path) -> str:
+def sha256_stream(source: BinaryIO) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
+    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(chunk)
     return digest.hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as source:
+        return sha256_stream(source)
 
 
 def measure_module_packs(
     package_dir: Path, archive: Path, platform: str, archive_counts: dict[str, int],
+    module_files: dict[str, str],
 ) -> list[dict[str, object]]:
     """Measure published ZIPs, not estimates recompressed from the base tree."""
     tag = os.environ.get("AOS_MODULE_PACK_RELEASE_TAG", "").strip()
@@ -112,7 +147,7 @@ def measure_module_packs(
 
     from cryptography.exceptions import InvalidSignature
     from module_pack_release import PLATFORMS
-    from module_pack_reuse import MAX_ARCHIVE_BYTES, metadata, verify_index
+    from module_pack_reuse import MAX_ARCHIVE_BYTES, extract_verified, metadata, verify_index
 
     if platform not in PLATFORMS or not optional.issubset(MODULES):
         raise SystemExit("unknown platform or optional module in release report")
@@ -134,6 +169,13 @@ def measure_module_packs(
     repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
     if not repository:
         raise SystemExit("GITHUB_REPOSITORY is required for signed module packs")
+    # Windows zips the contents, Linux tar and macOS ditto retain the parent.
+    prefix = ("" if platform == "windows-x64" else package_dir.name + "/") + "share/modules/"
+    expected = {
+        prefix + name: hashlib.sha256(content).hexdigest()
+        for name, content in (("catalogue.yaml", data), ("catalogue.yaml.sig", signature),
+                              ("catalogue.pub", pinned))
+    }
     records = []
     for module in sorted(MODULES):
         is_optional = module in optional
@@ -157,13 +199,27 @@ def measure_module_packs(
         size = asset.stat().st_size
         if not 0 < size <= MAX_ARCHIVE_BYTES or str(size) != meta["size_bytes"]:
             raise SystemExit(f"module pack size mismatch: {name}")
-        digest = sha256_file(asset)
+        payload = asset.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
         if f"sha256:{digest}" != meta["sha256"]:
             raise SystemExit(f"module pack SHA-256 mismatch: {name}")
+        # Use the same limits, manifest, WASM and UI checks as pack restoration.
+        with tempfile.TemporaryDirectory(prefix="aos-verify-") as directory:
+            root = Path(directory)
+            try:
+                extract_verified(payload, meta, root, module)
+            except (ValueError, zipfile.BadZipFile) as error:
+                raise SystemExit(f"invalid module pack {name}: {error}") from error
+            if not is_optional:
+                for relative, source, _ in tree_files(root):
+                    expected[f"{prefix}{module}.aospkg/{relative}"] = sha256_file(source)
         records.append({
             "module": module, "version": meta["version"], "optional": is_optional,
             "asset": name, "bytes": size, "sha256": digest, "input_sha256": inputs,
         })
+    for member in sorted(expected.keys() | module_files.keys()):
+        if expected.get(member) != module_files.get(member):
+            raise SystemExit(f"Preview archive differs from signed module export: {member}")
     return records
 
 
@@ -223,7 +279,12 @@ def main() -> int:
     for relative, file_path, size in tree_files(package_dir):
         groups.setdefault(component_for(relative), []).append((relative, file_path, size))
 
-    archive_bytes, archive_raw, archive_compressed, archive_counts, gguf = read_archive(archive_path)
+    module_files: dict[str, str] = {}
+    publishing = (os.environ.get("AOS_MODULE_PACK_RELEASE_TAG", "").strip()
+                  and os.environ.get("AOS_OPTIONAL_MODULES", "").strip())
+    archive_bytes, archive_raw, archive_compressed, archive_counts, gguf = read_archive(
+        archive_path, module_files if publishing else None
+    )
     components = []
     include_component_zip_comparison = (
         os.environ.get("AOS_RELEASE_COST_COMPONENT_ZIPS", "true").strip().lower() == "true"
@@ -246,7 +307,9 @@ def main() -> int:
 
     verification_started = time.perf_counter()
     try:
-        module_packs = measure_module_packs(package_dir, archive_path, args.platform, archive_counts)
+        module_packs = measure_module_packs(
+            package_dir, archive_path, args.platform, archive_counts, module_files
+        )
     except OSError as error:
         parser.error(f"cannot measure module packs: {error}")
     verification_ms = round((time.perf_counter() - verification_started) * 1000) if module_packs else None
@@ -262,6 +325,8 @@ def main() -> int:
         "archive": {"path": archive_path.name, "bytes": archive_bytes, "sha256": sha256_file(archive_path)},
         "components": components,
         "module_packs": module_packs,
+        "module_pack_release_tag": os.environ["AOS_MODULE_PACK_RELEASE_TAG"].strip() if module_packs else None,
+        "repository": os.environ["GITHUB_REPOSITORY"].strip() if module_packs else None,
         "module_pack_verification_ms": verification_ms,
         "component_zip_comparison_enabled": include_component_zip_comparison,
         "component_measurement_overhead_ms": measurement_overhead_ms,
