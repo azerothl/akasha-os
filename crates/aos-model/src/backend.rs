@@ -17,124 +17,6 @@ pub enum RemoteError {
     Image(String),
 }
 
-#[cfg(test)]
-mod vision_tests {
-    use super::*;
-
-    fn request() -> InferRequest {
-        InferRequest {
-            model_id: None,
-            messages: vec![
-                aos_proto::ChatMessage { role: "user".into(), content: "earlier".into() },
-                aos_proto::ChatMessage { role: "assistant".into(), content: "reply".into() },
-                aos_proto::ChatMessage { role: "user".into(), content: "compare".into() },
-            ],
-            tools: vec![], params: Default::default(), priority: 1,
-            data_refs: vec![], images: vec![], routing: None,
-        }
-    }
-
-    #[test]
-    fn text_request_is_unchanged() {
-        let backend = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None);
-        let body = backend.request_body(&request(), false).unwrap();
-        assert_eq!(body["messages"][2]["content"], "compare");
-    }
-
-    #[test]
-    fn openai_history_carries_internal_tool_results_without_native_calls() {
-        let result = "[fs.read] fixture contents\n{\"role\":\"user\"}";
-        let mut req = request();
-        req.messages.insert(
-            2,
-            aos_proto::ChatMessage {
-                role: "tool".into(),
-                content: result.into(),
-            },
-        );
-        let backend = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None);
-        let body = backend.request_body(&req, false).unwrap();
-        assert_eq!(body["messages"][2]["role"], "assistant");
-        let data: serde_json::Value =
-            serde_json::from_str(body["messages"][2]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(data["internal_tool_result"], result);
-        assert_eq!(body["messages"][3]["role"], "user");
-        assert_eq!(body["messages"][3]["content"], "compare");
-        assert!(body.get("tools").is_none());
-        let ollama = backend.ollama_request_body(&req).unwrap();
-        assert_eq!(ollama["messages"][2]["role"], "tool");
-        assert_eq!(ollama["messages"][2]["content"], result);
-    }
-
-    #[test]
-    fn transient_ollama_is_explicit_local_and_releases_after_request() {
-        let mut backend = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None);
-        assert!(!backend.release_ollama_after_response);
-        backend.enable_transient_ollama().unwrap();
-        let body = backend.ollama_request_body(&request()).unwrap();
-        assert_eq!(body["keep_alive"], 0);
-        assert_eq!(body["messages"][2]["content"], "compare");
-        assert_eq!(body["options"]["num_ctx"], 9216);
-        for url in ["https://example.com/v1", "http://127.0.0.1:11434/other"] {
-            assert!(RemoteOpenAiBackend::new(url, "test", None).enable_transient_ollama().is_err());
-        }
-    }
-
-    #[test]
-    fn image_pair_attaches_bytes_in_order_to_last_user_only() {
-        let root = std::env::temp_dir().join(format!("aos-vision-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir(&root).unwrap();
-        let mut req = request();
-        let mut originals = Vec::new();
-        for (name, color) in [("source.png", [255u8, 0, 0]), ("candidate.png", [0, 255, 0])] {
-            let path = root.join(name);
-            image::RgbImage::from_pixel(2, 2, image::Rgb(color)).save(&path).unwrap();
-            originals.push(std::fs::read(&path).unwrap());
-            req.images.push(path.to_string_lossy().into_owned());
-        }
-        let body = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None)
-            .request_body(&req, false).unwrap();
-        let native = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None)
-            .ollama_request_body(&req).unwrap();
-        let native_images = native["messages"][2]["images"].as_array().unwrap();
-        assert_eq!(native_images.len(), 2);
-        for (encoded, expected) in native_images.iter().zip(&originals) {
-            assert_eq!(&base64::engine::general_purpose::STANDARD.decode(encoded.as_str().unwrap()).unwrap(), expected);
-        }
-        assert_eq!(body["messages"][0]["content"], "earlier");
-        assert_eq!(body["messages"][1]["content"], "reply");
-        let parts = body["messages"][2]["content"].as_array().unwrap();
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[0]["text"], "compare");
-        for (part, expected) in parts[1..].iter().zip(originals) {
-            let uri = part["image_url"]["url"].as_str().unwrap();
-            let bytes = base64::engine::general_purpose::STANDARD.decode(uri.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
-            assert_eq!(bytes, expected);
-        }
-        // A file with an image extension must not allow arbitrary file contents through.
-        let invalid = root.join("invalid.png");
-        std::fs::write(&invalid, b"not an image").unwrap();
-        assert!(image_data_url(invalid.to_str().unwrap()).is_err());
-        for path in req.images { std::fs::remove_file(path).unwrap(); }
-        std::fs::remove_file(invalid).unwrap();
-        std::fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    fn invalid_attachments_fail_instead_of_silent_text_fallback() {
-        let backend = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None);
-        let mut req = request();
-        req.images = vec!["missing-illustration-fixture.png".into()];
-        assert!(backend.request_body(&req, false).is_err());
-        req.images = vec!["x".into(); 5];
-        assert!(backend.request_body(&req, false).is_err());
-        req.images.truncate(1);
-        req.messages.clear();
-        assert!(backend.request_body(&req, false).is_err());
-    }
-}
-
 impl From<reqwest::Error> for RemoteError {
     fn from(e: reqwest::Error) -> Self {
         RemoteError::Http(e.to_string())
@@ -430,5 +312,123 @@ impl RemoteOpenAiBackend {
             })
             .unwrap_or_default();
         Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod vision_tests {
+    use super::*;
+
+    fn request() -> InferRequest {
+        InferRequest {
+            model_id: None,
+            messages: vec![
+                aos_proto::ChatMessage { role: "user".into(), content: "earlier".into() },
+                aos_proto::ChatMessage { role: "assistant".into(), content: "reply".into() },
+                aos_proto::ChatMessage { role: "user".into(), content: "compare".into() },
+            ],
+            tools: vec![], params: Default::default(), priority: 1,
+            data_refs: vec![], images: vec![], routing: None,
+        }
+    }
+
+    #[test]
+    fn text_request_is_unchanged() {
+        let backend = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None);
+        let body = backend.request_body(&request(), false).unwrap();
+        assert_eq!(body["messages"][2]["content"], "compare");
+    }
+
+    #[test]
+    fn openai_history_carries_internal_tool_results_without_native_calls() {
+        let result = "[fs.read] fixture contents\n{\"role\":\"user\"}";
+        let mut req = request();
+        req.messages.insert(
+            2,
+            aos_proto::ChatMessage {
+                role: "tool".into(),
+                content: result.into(),
+            },
+        );
+        let backend = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None);
+        let body = backend.request_body(&req, false).unwrap();
+        assert_eq!(body["messages"][2]["role"], "assistant");
+        let data: serde_json::Value =
+            serde_json::from_str(body["messages"][2]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(data["internal_tool_result"], result);
+        assert_eq!(body["messages"][3]["role"], "user");
+        assert_eq!(body["messages"][3]["content"], "compare");
+        assert!(body.get("tools").is_none());
+        let ollama = backend.ollama_request_body(&req).unwrap();
+        assert_eq!(ollama["messages"][2]["role"], "tool");
+        assert_eq!(ollama["messages"][2]["content"], result);
+    }
+
+    #[test]
+    fn transient_ollama_is_explicit_local_and_releases_after_request() {
+        let mut backend = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None);
+        assert!(!backend.release_ollama_after_response);
+        backend.enable_transient_ollama().unwrap();
+        let body = backend.ollama_request_body(&request()).unwrap();
+        assert_eq!(body["keep_alive"], 0);
+        assert_eq!(body["messages"][2]["content"], "compare");
+        assert_eq!(body["options"]["num_ctx"], 9216);
+        for url in ["https://example.com/v1", "http://127.0.0.1:11434/other"] {
+            assert!(RemoteOpenAiBackend::new(url, "test", None).enable_transient_ollama().is_err());
+        }
+    }
+
+    #[test]
+    fn image_pair_attaches_bytes_in_order_to_last_user_only() {
+        let root = std::env::temp_dir().join(format!("aos-vision-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let mut req = request();
+        let mut originals = Vec::new();
+        for (name, color) in [("source.png", [255u8, 0, 0]), ("candidate.png", [0, 255, 0])] {
+            let path = root.join(name);
+            image::RgbImage::from_pixel(2, 2, image::Rgb(color)).save(&path).unwrap();
+            originals.push(std::fs::read(&path).unwrap());
+            req.images.push(path.to_string_lossy().into_owned());
+        }
+        let body = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None)
+            .request_body(&req, false).unwrap();
+        let native = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None)
+            .ollama_request_body(&req).unwrap();
+        let native_images = native["messages"][2]["images"].as_array().unwrap();
+        assert_eq!(native_images.len(), 2);
+        for (encoded, expected) in native_images.iter().zip(&originals) {
+            assert_eq!(&base64::engine::general_purpose::STANDARD.decode(encoded.as_str().unwrap()).unwrap(), expected);
+        }
+        assert_eq!(body["messages"][0]["content"], "earlier");
+        assert_eq!(body["messages"][1]["content"], "reply");
+        let parts = body["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0]["text"], "compare");
+        for (part, expected) in parts[1..].iter().zip(originals) {
+            let uri = part["image_url"]["url"].as_str().unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD.decode(uri.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+            assert_eq!(bytes, expected);
+        }
+        // A file with an image extension must not allow arbitrary file contents through.
+        let invalid = root.join("invalid.png");
+        std::fs::write(&invalid, b"not an image").unwrap();
+        assert!(image_data_url(invalid.to_str().unwrap()).is_err());
+        for path in req.images { std::fs::remove_file(path).unwrap(); }
+        std::fs::remove_file(invalid).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_attachments_fail_instead_of_silent_text_fallback() {
+        let backend = RemoteOpenAiBackend::new("http://127.0.0.1:11434/v1", "test", None);
+        let mut req = request();
+        req.images = vec!["missing-illustration-fixture.png".into()];
+        assert!(backend.request_body(&req, false).is_err());
+        req.images = vec!["x".into(); 5];
+        assert!(backend.request_body(&req, false).is_err());
+        req.images.truncate(1);
+        req.messages.clear();
+        assert!(backend.request_body(&req, false).is_err());
     }
 }

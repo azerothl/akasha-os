@@ -442,7 +442,11 @@ impl GenStats {
 
     /// Part des tokens proposés qui ont été acceptés par le modèle principal.
     pub fn draft_acceptance_rate(&self) -> Option<f64> {
-        (self.draft_proposed > 0).then(|| self.draft_accepted as f64 / self.draft_proposed as f64)
+        if self.draft_proposed == 0 {
+            None
+        } else {
+            Some(self.draft_accepted as f64 / self.draft_proposed as f64)
+        }
     }
 
     /// Nombre moyen de tokens draft acceptés à chaque vérification.

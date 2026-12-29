@@ -511,7 +511,8 @@ async fn main() {
                         format!(
                             "Goal à accomplir : {}\nCritères : {:?}\n\
                              Classification : complex — {}. \
-                             Première action obligatoire : plan.update avec des nœuds atomiques. \
+                             Tant qu'aucun plan n'est enregistré, appelle plan.update avec des nœuds atomiques. \
+                             Une fois le plan accepté, exécute la première étape avec son outil. \
                              Si des nœuds sont indépendants (pas de dépendance de données), \
                              délègue-les en parallèle via agent.spawn (briefs COURTS auto-suffisants, \
                              tools/docs minimaux — pas de dump parent) puis agent.await ; \
@@ -1265,8 +1266,23 @@ async fn main() {
                 });
             }
         }
+        // A native call can have no surrounding prose. Retain the parsed
+        // request, not the XML or a misleading "no action" diagnostic.
+        // Leave the actual success/failure to the subsequent tool result.
         let memory_text = if parsed_ok {
-            strip_tool_markup(&full_text)
+            let prose = strip_tool_markup(&full_text);
+            if prose.is_empty() {
+                let call = &batch_actions[0];
+                let request = serde_json::json!({"action":call.action,"args":call.args}).to_string();
+                if batch_actions.len() == 1 && request.chars().count() <= 3500 {
+                    request
+                } else {
+                    // Avoid a partial JSON object or a misleading partial batch.
+                    "[Appels demandés, voir les résultats des outils.]".into()
+                }
+            } else {
+                prose
+            }
         } else {
             memory_text_for_unparsed_turn(
                 &batch_actions[0].action,
@@ -1447,6 +1463,13 @@ async fn main() {
 
             match one {
                 ActResult::Continue(outcome) => {
+                    if aos_agent::workspace_operations::is_operation_tool(&canonical_action) {
+                        shared.state.lock().await.record_workspace_operation(
+                            &canonical_action,
+                            &action.args,
+                            &outcome,
+                        );
+                    }
                     let mut outcome = outcome;
                     if outcome_looks_like_missing_cap(&outcome) {
                         let canonical = canonicalize_tool_name(&action.action);
@@ -2823,6 +2846,16 @@ async fn execute_action(
             }
             let (prior, sources) = {
                 let st = shared.state.lock().await;
+                if let Some((root, task)) = st.pending_workspace_verification() {
+                    return ActResult::Continue(format!(
+                        concat!(
+                            "La tâche {} sur /host/{} n'a pas réussi depuis la dernière modification. ",
+                            "Si tu ne peux pas valider le projet, termine avec goal.fail et indique le blocage."
+                        ),
+                        task,
+                        root
+                    ));
+                }
                 let prior = st
                     .trace
                     .last()
@@ -2897,12 +2930,13 @@ async fn execute_action(
         }
         "plan.update" => {
             let requested_nodes = parse_plan_nodes(args);
-            let (nodes, need_mem) = {
+            let (nodes, first_plan, need_mem) = {
                 let mut st = shared.state.lock().await;
+                let first_plan = st.task_graph.is_empty();
                 // The author supplies geometry; the runtime supplies a stable
                 // composition budget. Do this only for the first canvas plan so
                 // an intentional later re-plan is still possible.
-                let nodes = if agent_has_canvas_tools(&spec.tools) && st.task_graph.is_empty() {
+                let nodes = if agent_has_canvas_tools(&spec.tools) && first_plan {
                     CognitiveState::canonical_canvas_composition_plan()
                 } else {
                     requested_nodes
@@ -2912,7 +2946,7 @@ async fn execute_action(
                 if need {
                     st.plan_memory_recalled = true;
                 }
-                (nodes, need)
+                (nodes, first_plan, need)
             };
             report(
                 bus,
@@ -2933,7 +2967,24 @@ async fn execute_action(
                     .unwrap_or_else(|| spec.goal.statement.clone());
                 bootstrap_memory_recall(bus, shared, &agent_id, &query, "après plan.update").await;
             }
-            ActResult::Continue(format!("plan mis à jour ({} nœuds)", nodes.len()))
+            let mut outcome = format!("plan mis à jour ({} nœuds)", nodes.len());
+            if first_plan {
+                if let Some(node) = nodes.iter().find(|node| {
+                    matches!(
+                        node.status,
+                        TaskNodeStatus::Pending | TaskNodeStatus::Running
+                    )
+                }) {
+                    outcome.push_str(&format!(
+                        concat!(
+                            ". Exécute maintenant cette étape avec l'outil approprié : {}. ",
+                            "Mets à jour le plan seulement si une étape change ou avance."
+                        ),
+                        node.title
+                    ));
+                }
+            }
+            ActResult::Continue(outcome)
         }
         "plan.create" => handle_deep_plan_create(bus, shared, spec, args).await,
         "plan.update_step" => handle_deep_plan_update_step(bus, shared, spec, args).await,
@@ -5587,7 +5638,7 @@ async fn run_task_assess(
                          délégation, critères multiples, OU si plusieurs sous-travaux indépendants \
                          peuvent avancer en parallèle (ex. chercher A et rédiger B, deux notes/fichiers distincts, \
                          plusieurs recherches sans dépendance). simple seulement si une seule chaîne séquentielle courte. \
-                         Pas de balises <think>."
+                         Limite reason à 12 mots. Pas de balises <think>."
                         .into(),
                 },
                 ChatMessage {
@@ -6071,18 +6122,26 @@ async fn verify_goal(bus: &BusClient, shared: &Shared, spec: &AgentSpec, summary
         routing: None,
     };
     let mut text = String::new();
+    let mut done = false;
     if let Ok(mut rx) = bus
         .call_stream::<InferRequest, TokenEvent>("model.infer", &req, vec![])
         .await
     {
+        // Drain through the IPC end status: an error can follow the last token or Done.
         while let Some(ev) = rx.recv().await {
-            if let Ok(TokenEvent::Delta { text: t }) = ev {
-                text.push_str(&t);
+            match ev {
+                Ok(TokenEvent::Started { .. } | TokenEvent::Queued { .. }) if !done => {}
+                Ok(TokenEvent::Delta { text: t }) if !done => text.push_str(&t),
+                Ok(TokenEvent::Done { .. }) if !done => done = true,
+                _ => {
+                    done = false;
+                    break;
+                }
             }
         }
     }
-    let upper = text.to_uppercase();
-    let ok = upper.contains("YES") || upper.contains("OUI");
+    let answer = text.trim();
+    let ok = done && (answer.eq_ignore_ascii_case("YES") || answer.eq_ignore_ascii_case("OUI"));
     shared.state.lock().await.push_tool(
         "verify",
         &format!("verdict={} raw={}", ok, truncate(&text, 40)),
