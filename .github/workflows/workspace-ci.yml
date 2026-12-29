@@ -112,6 +112,10 @@ jobs:
         run: cargo build --manifest-path modules/illustration-studio/Cargo.toml --target wasm32-unknown-unknown --release --locked
       - name: Check scene, protocol and host UI
         run: cargo check -p aos-scene -p aos-proto -p aos-ui-egui
+      - name: Test the MCP coding exchange with the native aos-mcpd binary
+        if: github.event.repository.visibility == 'public' && (matrix.os == 'windows-latest' || matrix.os == 'macos-latest')
+        timeout-minutes: 10
+        run: cargo test --locked -p aos-mcp --test coding
 
   aos-gate:
     name: aos-gate (Python Path A/D)

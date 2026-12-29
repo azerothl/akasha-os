@@ -8,6 +8,8 @@ tourne. Sens inverse du *client* MCP déjà présent (`var/mcp/servers.yaml`).
 
 Binaire : `bin/aos-mcpd` (crate `aos-mcp`). Pas démarré par `aos-session`.
 
+Pour partager une seule consigne avec Codex, ZCode ou Claude Code sans exposer la mémoire, utiliser plutôt le [mode coding](coding-mcp.md).
+
 ## Prérequis
 
 1. Preview en cours (bus — défaut `127.0.0.1:24701`).
