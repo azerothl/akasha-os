@@ -196,3 +196,40 @@ fails, then checks the originals. Normal undo conflict safeguards still apply.
   fresh-copy scan was partial even though its repeat completed.
 - CI of this new source candidate. Extra-machine cohort and two-GPU evidence
   remain explicitly open in #434/#435.
+
+## Two-crate edit and rollback on 29 December 2026
+
+A Windows run used the real worker, CUDA model daemon and pinned Qwen3.5 4B
+Q4_K_M on a disposable snapshot of 871 tracked files from `045ee7a`.
+The external verifier allowed only these edits, ignoring incidental whitespace
+at the ends of the edited files and checking all other file hashes.
+
+1. Extract the existing 64 MiB limit in `crates/aos-ipc/src/codec.rs` to a
+   private `MAX_FRAME_LENGTH` constant.
+2. Derive `PartialEq` on both wire types in
+   `crates/aos-proto/src/system_hardware.rs`.
+
+The worker inspected the workspace, read both files, proposed two explicit
+full replacements and ran the verifier successfully. The worker run took
+25.26 s with six gated operations, zero fallbacks and a valid audit. The
+harness undid both writes and matched the original 871 hashes.
+Event log SHA-256 `f3a3910673b8bc5c36d66d72853b8d86abc9124aa840653b6f2fd8225c067b5c`.
+
+A separate build of the generated sources passed 198 existing library tests
+and two independent checks. The loopback transport still allowed exactly
+64 MiB per frame. Equal and different hardware requests and responses
+compared as expected. The offline build used cached unicode-properties
+0.1.4 in a disposable lockfile. Neither the lockfile nor the generated edits
+are part of the product change.
+
+For the installed Preview check, repeat this exercise on a clean disposable
+checkout. Review the two diffs in the native UI, including the final newline
+that the model dropped, before authorizing writes. Run the tests and use
+Undo, then compare the entire file inventory to the original. The recorded
+run used a test approval harness without a memory service. It did not
+exercise native clicks or measure multi-agent quality.
+
+The independent `workspace_patch` tests exercise unified diffs, including a
+two-file request in which the second deletion no longer matches. The host
+must refuse the request before writing either file. This check covers patch
+planning and does not guarantee rollback after a disk write failure.
