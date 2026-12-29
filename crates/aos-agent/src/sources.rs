@@ -572,16 +572,13 @@ fn split_sentences(text: &str) -> Vec<String> {
     let mut in_url = false;
     for (k, (idx, ch)) in chars.iter().enumerate() {
         // A host, extension or query delimiter is not a sentence boundary.
-        if ch.is_whitespace() {
+        if ch.is_whitespace() || matches!(ch, '>' | '"' | '»' | '”' | '’' | '`') {
             in_url = false;
         } else if matches!(ch, 'h' | 'H') && starts_web_url(&text[*idx..]) {
             in_url = true;
         }
-        if in_url || *idx < start {
-            continue;
-        }
         let is_end = matches!(ch, '.' | '!' | '?' | '。' | '！' | '？');
-        if !is_end {
+        if !is_end || *idx < start {
             continue;
         }
         // Skip decimal-like 3.14
@@ -606,6 +603,12 @@ fn split_sentences(text: &str) -> Vec<String> {
             } else {
                 break;
             }
+        }
+        // A final stop (also after a wrapped link) still ends a sentence.
+        // Internal URL punctuation, including dots before a path or a query,
+        // has more non-whitespace characters in the same token.
+        if in_url && end < text.len() && !text[end..].starts_with(char::is_whitespace) {
+            continue;
         }
         let sent = text[start..end].trim();
         if !sent.is_empty() {
@@ -872,6 +875,28 @@ mod tests {
         let out = append_sources_footer("See https://example.test/a and [2]", &sources);
         assert!(out.contains("2. [Beta](https://example.test/b)"));
         assert!(!out.contains("[Alpha]"));
+    }
+
+    #[test]
+    fn link_at_sentence_boundary_keeps_the_citation_on_the_supported_claim() {
+        let url = "https://example.test/doc.md?topic=wasm";
+        let source = src_snip("web", "Runtime WASM", url, "runtime WASM sandbox isolation");
+        for (open, close) in [
+            ("<", ">"),
+            ("\"", "\""),
+            ("“", "”"),
+            ("'", "'"),
+            ("(", ")"),
+            ("", ""),
+        ] {
+            let first = format!("Runtime WASM sandbox isolation {open}{url}{close}.");
+            let second = "Bananas grow in tropical climates.";
+            let body = format!("{first} {second}");
+            assert_eq!(split_sentences(&body), [first.as_str(), second]);
+            let out = annotate_with_citation_markers(&body, std::slice::from_ref(&source));
+            assert!(out.contains(url), "{out}");
+            assert!(out.contains("[1]") && out.ends_with(second), "{out}");
+        }
     }
 
     #[test]
