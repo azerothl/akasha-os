@@ -41,9 +41,11 @@ and diff. Refresh after reconnecting, never resubmit to check the outcome.
 preparation `status` can stay `awaiting_approval` even after application.
 
 On Windows, **Review in Brain desktop** opens the selected proposal for human
-review. This native button requires the trusted profile's `python.exe` to
-have Brain installed as an importable package. Check that interpreter with
-`python.exe -I -m akasha_brain.desktop --help`. The host passes only the
+review. Keep the trusted Brain checkout separate from both the target
+project and the proposal store. The button derives the working directory
+from the configured `scripts/akasha-mcp.py`. From that checkout, check the
+configured interpreter with `python.exe -E -s -B -m akasha_brain.desktop --help`.
+The host passes only the
 configured project, portable runtime and the matching
 `<runs>/projects/<proposal_id>/proposal` directory. No shell, decision or
 approval credential is passed. If the desktop does not open, start it

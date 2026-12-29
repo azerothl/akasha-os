@@ -128,9 +128,16 @@ fn desktop_review_is_scoped_to_the_verified_proposal_and_has_no_decision_argumen
     let proposal = runs.join("projects").join(ID).join("proposal");
     std::fs::create_dir(&project).unwrap();
     std::fs::create_dir_all(&proposal).unwrap();
+    let checkout = base.join("trusted Brain");
+    let script = checkout.join("scripts/akasha-mcp.py");
+    let desktop = checkout.join("akasha_brain/desktop.py");
+    for file in [&script, &desktop] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
     let cfg: McpServerConfig = serde_json::from_value(json!({
         "command":base.join("python.exe"),
-        "args":[base.join("pilot.py"),"--host-pilot","--project",project,"--runs",runs,"--python-runtime",base.join("runtime")]
+        "args":[script,"--host-pilot","--project",project,"--runs",runs,"--python-runtime",base.join("runtime")]
     })).unwrap();
     let mut row = review();
     row["project_path"] = json!(project);
@@ -138,10 +145,14 @@ fn desktop_review_is_scoped_to_the_verified_proposal_and_has_no_decision_argumen
     row["current_status"] = json!("awaiting_approval");
     let command = desktop_command(&cfg, &row).unwrap();
     let args: Vec<_> = command.get_args().collect();
-    assert_eq!(args.len(), 9);
-    assert_eq!(args[2], "akasha_brain.desktop");
-    assert_eq!(args[4], project.canonicalize().unwrap().as_os_str());
-    assert_eq!(args[6], proposal.canonicalize().unwrap().as_os_str());
+    assert_eq!(
+        command.get_current_dir(),
+        Some(checkout.canonicalize().unwrap().as_path())
+    );
+    assert_eq!(args.len(), 11);
+    assert_eq!(args[4], "akasha_brain.desktop");
+    assert_eq!(args[6], project.canonicalize().unwrap().as_os_str());
+    assert_eq!(args[8], proposal.canonicalize().unwrap().as_os_str());
     for (field, invalid) in [
         ("proposal_path", json!(runs)),
         ("project_path", json!(runs)),
@@ -155,6 +166,12 @@ fn desktop_review_is_scoped_to_the_verified_proposal_and_has_no_decision_argumen
         bad[field] = invalid;
         assert!(desktop_command(&cfg, &bad).is_err(), "{field}");
     }
+    for file in [&script, &desktop] {
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(file.parent().unwrap()).unwrap();
+    }
+    assert!(desktop_command(&cfg, &row).is_err());
+    std::fs::remove_dir(checkout).unwrap();
     std::fs::remove_dir(&proposal).unwrap();
     std::fs::remove_dir(proposal.parent().unwrap()).unwrap();
     std::fs::remove_dir(runs.join("projects")).unwrap();

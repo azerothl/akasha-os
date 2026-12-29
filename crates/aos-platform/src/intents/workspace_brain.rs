@@ -212,10 +212,27 @@ fn desktop_command(
     {
         return Err(invalid.into());
     }
+    // Brain ships as a source checkout. Resolve its trusted import root
+    // from the configured MCP script, never the project or the proposal.
+    let script = Path::new(&config.args[0])
+        .canonicalize()
+        .map_err(|_| invalid)?;
+    if !script.ends_with("scripts/akasha-mcp.py") || !script.is_file() {
+        return Err(invalid.into());
+    }
+    let checkout = script.ancestors().nth(2).ok_or(invalid)?;
+    if checkout.starts_with(&project)
+        || project.starts_with(checkout)
+        || checkout.starts_with(&runs)
+        || runs.starts_with(checkout)
+        || !checkout.join("akasha_brain/desktop.py").is_file()
+    {
+        return Err(invalid.into());
+    }
     let mut command = std::process::Command::new(python);
     command
-        .current_dir(python.parent().ok_or(invalid)?)
-        .args(["-I", "-m", "akasha_brain.desktop", "--project"])
+        .current_dir(checkout)
+        .args(["-E", "-s", "-B", "-m", "akasha_brain.desktop", "--project"])
         .arg(project)
         .arg("--proposal")
         .arg(expected)
