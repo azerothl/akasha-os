@@ -117,17 +117,31 @@ async fn run_worker(case: Case) {
             } else if req.messages.first().is_some_and(|m| m.content.starts_with("Tu es un critique.")) {
                 "Check the task outcome before concluding.".to_owned()
             } else {
-                let response = match calls.fetch_add(1, Ordering::SeqCst) {
+                let index = calls.fetch_add(1, Ordering::SeqCst);
+                let response = match index {
                     0 => json!({"complexity":"complex","needs_plan":true,"reason":"sequential edit"}),
                     1 => json!({"action":"plan.update","args":{"nodes":[{"id":"edit","title":"Apply the fixture edit","status":"Pending"},{"id":"check","title":"Run verify","status":"Pending"}]}}),
                     2 => json!({"action":"fs.apply_patch","args":{"hunks":[{"path":"/host/demo/main.rs","diff":"// fixture update","replace_all":true}]}}),
-                    3 => json!({"action":"process.run","args":{"root":"demo","task":"verify"}}),
+                    3 => {
+                        if case == Case::Accepted {
+                            assert!(req.messages.iter().any(|m| m.role == "assistant" &&
+                                serde_json::from_str::<serde_json::Value>(&m.content).is_ok_and(|v|
+                                    v["action"] == "fs.apply_patch" && v["args"]["hunks"][0]["path"] == "/host/demo/main.rs"
+                                )));
+                            assert!(!req.messages.iter().any(|m| m.content.contains("output sans action JSON")));
+                        }
+                        json!({"action":"process.run","args":{"root":"demo","task":"verify"}})
+                    }
                     4 if case == Case::LostPatchReply => json!({"action":"fs.apply_patch","args":{"hunks":[{"path":"/host/demo/main.rs","diff":"// second fixture update","replace_all":true}]}}),
                     4 => json!({"action":"goal.complete","args":{"summary":"Verified"}}),
                     5 if case == Case::LostPatchReply => json!({"action":"goal.complete","args":{"summary":"Verified"}}),
                     _ => json!({"action":"goal.fail","args":{"reason":"Verification refused"}}),
                 };
-                response.to_string()
+                if index == 2 && case == Case::Accepted {
+                    format!("<tool_call><function=fs.apply_patch><parameter=hunks>{}</parameter></function></tool_call>", response["args"]["hunks"])
+                } else {
+                    response.to_string()
+                }
             };
             let stream = ctx.open_stream();
             stream.send(&TokenEvent::Delta { text }).await.unwrap();

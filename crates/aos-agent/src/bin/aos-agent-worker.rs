@@ -1266,8 +1266,23 @@ async fn main() {
                 });
             }
         }
+        // A native call can have no surrounding prose. Retain the parsed
+        // request, not the XML or a misleading "no action" diagnostic.
+        // Leave the actual success/failure to the subsequent tool result.
         let memory_text = if parsed_ok {
-            strip_tool_markup(&full_text)
+            let prose = strip_tool_markup(&full_text);
+            if prose.is_empty() {
+                let call = &batch_actions[0];
+                let request = serde_json::json!({"action":call.action,"args":call.args}).to_string();
+                if batch_actions.len() == 1 && request.chars().count() <= 3500 {
+                    request
+                } else {
+                    // Avoid a partial JSON object or a misleading partial batch.
+                    "[Appels demandés, voir les résultats des outils.]".into()
+                }
+            } else {
+                prose
+            }
         } else {
             memory_text_for_unparsed_turn(
                 &batch_actions[0].action,
