@@ -111,3 +111,54 @@ fn pilot_requires_both_exact_capabilities_and_bound_profile() {
     profile.args[1] = "--other".into();
     assert!(check_profile(&profile, &base).is_err());
 }
+
+#[test]
+fn desktop_review_is_scoped_to_the_verified_proposal_and_has_no_decision_argument() {
+    let base = std::env::temp_dir().join(format!(
+        "brain-review-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&base).unwrap();
+    let project = base.join("project");
+    let runs = base.join("runs");
+    let proposal = runs.join("projects").join(ID).join("proposal");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir_all(&proposal).unwrap();
+    let cfg: McpServerConfig = serde_json::from_value(json!({
+        "command":base.join("python.exe"),
+        "args":[base.join("pilot.py"),"--host-pilot","--project",project,"--runs",runs,"--python-runtime",base.join("runtime")]
+    })).unwrap();
+    let mut row = review();
+    row["project_path"] = json!(project);
+    row["proposal_path"] = json!(proposal);
+    row["current_status"] = json!("awaiting_approval");
+    let command = desktop_command(&cfg, &row).unwrap();
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(args.len(), 9);
+    assert_eq!(args[2], "akasha_brain.desktop");
+    assert_eq!(args[4], project.canonicalize().unwrap().as_os_str());
+    assert_eq!(args[6], proposal.canonicalize().unwrap().as_os_str());
+    for (field, invalid) in [
+        ("proposal_path", json!(runs)),
+        ("project_path", json!(runs)),
+        ("proposal_id", json!("../bad")),
+        ("verified_diff", json!("changed")),
+        ("current_status", json!("expired")),
+        ("application_status", json!("applied")),
+        ("application_status", json!("application_in_doubt")),
+    ] {
+        let mut bad = row.clone();
+        bad[field] = invalid;
+        assert!(desktop_command(&cfg, &bad).is_err(), "{field}");
+    }
+    std::fs::remove_dir(&proposal).unwrap();
+    std::fs::remove_dir(proposal.parent().unwrap()).unwrap();
+    std::fs::remove_dir(runs.join("projects")).unwrap();
+    std::fs::remove_dir(runs).unwrap();
+    std::fs::remove_dir(project).unwrap();
+    std::fs::remove_dir(base).unwrap();
+}

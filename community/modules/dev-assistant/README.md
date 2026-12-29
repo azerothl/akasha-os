@@ -40,6 +40,15 @@ and diff. Refresh after reconnecting, never resubmit to check the outcome.
 `current_status` shows the latest application state when available; the raw
 preparation `status` can stay `awaiting_approval` even after application.
 
+On Windows, **Review in Brain desktop** opens the selected proposal for human
+review. This native button requires the trusted profile's `python.exe` to
+have Brain installed as an importable package. Check that interpreter with
+`python.exe -I -m akasha_brain.desktop --help`. The host passes only the
+configured project, portable runtime and the matching
+`<runs>/projects/<proposal_id>/proposal` directory. No shell, decision or
+approval credential is passed. If the desktop does not open, start it
+manually and select the displayed folder. Refresh after any disconnect.
+
 Only for `current_status: awaiting_approval`, compare the workspace, target,
 test, expiry and diff with **Project Proposal** in the standalone Brain
 desktop using the reported proposal path. Only a human there can approve.

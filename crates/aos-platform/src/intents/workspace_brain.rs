@@ -145,6 +145,86 @@ fn decode(raw: &str, expected: Option<&str>, root: &Path) -> Result<Value, Strin
     Ok(record)
 }
 
+// Native review only. Never register this as a bus intent or an MCP tool.
+// Nothing in a module response is used as an executable or a command line.
+pub fn open_desktop_review(record: &Value) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Brain review requires Windows".into());
+    }
+    let config = load_servers_config(Path::new(PROFILE_PATH))
+        .servers
+        .remove(SERVER)
+        .ok_or("Brain pilot is disabled")?;
+    let mut command = desktop_command(&config, record)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|_| "Cannot open the Brain desktop")?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+fn desktop_command(
+    config: &McpServerConfig,
+    record: &Value,
+) -> Result<std::process::Command, String> {
+    let invalid = "Refresh this proposal in Brain before continuing";
+    let project = Path::new(config.args.get(3).ok_or(invalid)?);
+    let id = record["proposal_id"].as_str().ok_or(invalid)?;
+    if record["current_status"] != "awaiting_approval"
+        || !project.is_absolute()
+        || id.len() != 36
+        || !id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    {
+        return Err(invalid.into());
+    }
+    let project = project.canonicalize().map_err(|_| invalid)?;
+    check_profile(config, &project)?;
+    let checked = decode(
+        &json!({"structuredContent":record}).to_string(),
+        Some(id),
+        &project,
+    )?;
+    if checked["current_status"] != "awaiting_approval" {
+        return Err(invalid.into());
+    }
+    let python = Path::new(&config.command);
+    let runs = Path::new(&config.args[5])
+        .canonicalize()
+        .map_err(|_| invalid)?;
+    let expected = runs.join("projects").join(id).join("proposal");
+    let proposal = Path::new(record["proposal_path"].as_str().ok_or(invalid)?);
+    if python.file_name() != Some(std::ffi::OsStr::new("python.exe"))
+        || runs.starts_with(&project)
+        || project.starts_with(&runs)
+        || !proposal.is_absolute()
+        || proposal.canonicalize().map_err(|_| invalid)? != expected
+        || !expected.is_dir()
+    {
+        return Err(invalid.into());
+    }
+    let mut command = std::process::Command::new(python);
+    command
+        .current_dir(python.parent().ok_or(invalid)?)
+        .args(["-I", "-m", "akasha_brain.desktop", "--project"])
+        .arg(project)
+        .arg("--proposal")
+        .arg(expected)
+        .arg("--python-runtime")
+        .arg(&config.args[7])
+        .stdin(std::process::Stdio::null());
+    Ok(command)
+}
+
 pub async fn dispatch(
     sub: &PlatformSubsystem,
     intent: &str,
@@ -233,7 +313,11 @@ pub async fn dispatch(
     if result.is_err() {
         slot.take();
     }
-    let result = result.and_then(|raw| decode(&raw, expected.as_deref(), &root));
+    let result = result.and_then(|raw| {
+        let mut record = decode(&raw, expected.as_deref(), &root)?;
+        record["workspace_id"] = json!(id);
+        Ok(record)
+    });
     sub.audit(AuditAppendRequest {
         trace_id: trace.into(),
         actor: actor.into(),

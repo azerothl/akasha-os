@@ -300,6 +300,20 @@ impl DeclUiPanelState {
         }
     }
 
+    fn brain_review(&self) -> Option<&Value> {
+        if self.module != "dev-assistant" || self.pending_invoke {
+            return None;
+        }
+        let row = self.bind_cache.get(BRAIN_STATUS)?;
+        let id = self.form_fields.get("proposal_id")?;
+        let root = self.form_fields.get("root")?;
+        let root = root.strip_prefix("/host/").unwrap_or(root).trim_end_matches('/');
+        (row["current_status"] == "awaiting_approval"
+            && row["proposal_id"] == id.as_str()
+            && row["workspace_id"] == root)
+            .then_some(row)
+    }
+
     pub fn begin_tool_invoke(
         &mut self,
         tool: &str,
@@ -426,6 +440,19 @@ impl DeclUiPanelState {
             self.pending_invoke,
             &mut actions,
         );
+        if let Some(review) = self.brain_review() {
+            let fr = language.starts_with("fr");
+            let label = if fr { "Examiner dans le bureau Brain" } else { "Review in Brain desktop" };
+            if ui.add_enabled(actions.invoke.is_none() && !actions.refresh, egui::Button::new(label)).clicked() {
+                let opened = aos_platform::intents::workspace_brain::open_desktop_review(review);
+                self.status = match (opened, fr) {
+                    (Ok(()), true) => "Ouverture demandée. Vérifiez le diff dans Brain, puis actualisez ici.",
+                    (Ok(()), false) => "Launch requested. Check the diff in Brain, then refresh here.",
+                    (Err(_), true) => "Actualisez la proposition ou ouvrez le dossier indiqué dans Brain.",
+                    (Err(_), false) => "Refresh the proposal or open the listed folder in Brain.",
+                }.into();
+            }
+        }
         if self.module == "illustration-studio" && actions.service_action.is_none() {
             let shortcut = ui.input(|input| {
                 if input.modifiers.command && input.key_pressed(egui::Key::S) {
@@ -4598,6 +4625,26 @@ mod brain_review_tests {
         assert!(tools.iter().any(|name| name == BRAIN_STATUS));
         panel.set_document(doc);
         assert_eq!(panel.tools_to_bind(), vec!["dev-assistant.list"]);
+    }
+
+    #[test]
+    fn desktop_review_tracks_the_selected_workspace_and_proposal() {
+        let mut panel = DeclUiPanelState::new("dev-assistant");
+        panel.form_fields.insert("root".into(), "demo".into());
+        panel.form_fields.insert("proposal_id".into(), "new".into());
+        panel.set_bind_result(BRAIN_STATUS, json!({"workspace_id":"demo",
+            "current_status":"awaiting_approval","proposal_id":"new"}));
+        assert!(panel.brain_review().is_some());
+        panel.form_fields.insert("root".into(), "/host/demo/".into());
+        assert!(panel.brain_review().is_some());
+        panel.set_pending_invoke(true);
+        assert!(panel.brain_review().is_none());
+        panel.set_pending_invoke(false);
+        panel.form_fields.insert("root".into(), "other".into());
+        assert!(panel.brain_review().is_none());
+        panel.form_fields.insert("root".into(), "demo".into());
+        panel.form_fields.insert("proposal_id".into(), "old".into());
+        assert!(panel.brain_review().is_none());
     }
 
     #[test]
