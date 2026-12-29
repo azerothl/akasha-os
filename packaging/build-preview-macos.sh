@@ -84,6 +84,7 @@ if [ "$SKIP_BUILD" != "1" ]; then
   aos_release_cost_end
   module_was_restored() { grep -qxF "$1" "${ROOT}/dist/module-reuse/restored.txt"; }
   aos_release_cost_start "wasm-modules"
+  aos_release_cost_start "wasm-build"
   echo "== notes module =="
   if [ -f "${ROOT}/modules/build-canvas.sh" ] && ! module_was_restored canvas; then
     echo "== canvas module =="
@@ -163,6 +164,7 @@ EOF
     fi
     sync_module_wasm "ext-rt" "${WASM_EXT}"
   fi
+  aos_release_cost_end
   if [ -n "${AOS_MODULE_PACK_RELEASE_TAG:-}" ]; then
     aos_release_cost_start "module-pack-archives"
     python3 "${ROOT}/packaging/module_pack_release.py"

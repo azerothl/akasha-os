@@ -71,8 +71,9 @@ When a tag and optional modules are configured, the release-cost report
 also records `module_packs`: the exact ZIP bytes, SHA-256, input fingerprint,
 version and optional status of each of the six packs. Before writing the
 report, the CLI verifies the exported index signature, compares that index
-with the staged catalogue, checks the module layout in the base archive and
-matches the actual ZIPs to the signed URLs, sizes and digests. It needs no
+with the staged catalogue and the final archived catalogue, signature and
+key, then matches every bundled module file to the verified pack. The
+actual ZIPs must match the signed URLs, sizes and digests. It needs no
 network access. `module_pack_verification_ms` is separate from the component
 measurement overhead. Build-only runs ignore leftover ZIPs and report no
 pack measurements.
@@ -98,3 +99,46 @@ The actual installer/cache tests validate a pack after reopening its cache and
 reject invalid upgrades without replacing the previous version. Installed
 UI/download/remove/data-retention evidence on all three platforms remains
 necessary for #445; #434's real first-install cohort remains separate.
+
+## Comparing two signed releases offline
+
+Use two distinct full Preview releases with the same cache profile and
+unchanged pack inputs. Use `module_reuse_mode=off` on the first run (or
+`prefer` if all six decisions per platform are builds). Use `require` on
+the second. Keep toolchains, release flags and host API fixed. A change to
+the packaging scripts, host Cargo metadata used by Illustration Studio, or
+other fingerprint inputs can invalidate this experiment. Change the Preview
+`VERSION` and tag consistently. Verify the two published releases separately.
+
+Use a fresh directory for each run. For example, from a checkout of this
+repository with GitHub CLI access, set the run IDs and attempt numbers for
+the two successful executions, then collect their artifacts and job metadata.
+
+```bash
+gh run download "$BUILD_ID" -p 'release-cost-*' -D evidence/build
+gh run download "$REUSE_ID" -p 'release-cost-*' -D evidence/reuse
+gh api "repos/{owner}/{repo}/actions/runs/$BUILD_ID/attempts/$BUILD_ATTEMPT/jobs?per_page=100" > evidence/build/jobs.json
+gh api "repos/{owner}/{repo}/actions/runs/$REUSE_ID/attempts/$REUSE_ATTEMPT/jobs?per_page=100" > evidence/reuse/jobs.json
+python packaging/compare_module_releases.py evidence/build evidence/reuse --require-timings > comparison.json
+```
+
+The comparator requires one JSON report per platform in each directory,
+including `repository` and `module_pack_release_tag`. It checks all 18
+restorations against the first tag, including input and ZIP digests, names,
+versions, sizes and optional status. It reads previously verified measurements
+offline. Keep the original artifacts as evidence of provenance.
+
+The output includes per-platform base bytes, the cost of the three optional
+downloads, and deltas computed as reuse minus build. Negative time deltas
+mean less time in that phase. `wasm-build` covers the guest build blocks and
+their local file preparation. The broader `wasm-modules` phase also includes
+pack export and signing. The phases overlap, and platform jobs run in parallel.
+Do not add them together. Bash timers have whole-second resolution.
+
+The #444 column uses the recovered October 14 measurements for the same
+platform and cache profile. Its phase durations retain the original rounding.
+The cold Linux outer timers and phases introduced since #444 have no historical
+value. Without `--require-timings`, missing setup or build durations appear
+as `null` and in `missing_timings`. This supports checking restored bytes
+without inferring a speedup. The comparison alone cannot establish publication,
+first-run usability or successful installation.
