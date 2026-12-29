@@ -13,6 +13,8 @@ const BATCH: usize = 16;
 const EVIDENCE_LIMIT: usize = 48;
 const CONCEPT_EVIDENCE_LIMIT: usize = 32;
 const CONCEPT_LIMIT: usize = 256;
+pub(crate) const INSUFFICIENT_SUPPORT: &str =
+    "concept needs at least two independent supporting observations";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct NamespaceState {
@@ -446,9 +448,7 @@ impl MemoryStore {
                 .collect::<HashSet<_>>()
                 .len();
             if independent < 2 {
-                return Err(
-                    "concept needs at least two independent supporting observations".into(),
-                );
+                return Err(INSUFFICIENT_SUPPORT.into());
             }
             let previous = ns.concepts.iter().find(|c| c.key == p.key).cloned();
             if previous

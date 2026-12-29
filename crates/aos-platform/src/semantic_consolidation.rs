@@ -50,7 +50,7 @@ async fn run_with_mode(
     let bus = sub
         .bus()
         .ok_or("semantic consolidation requires a local model bus")?;
-    let request = InferRequest {
+    let mut request = InferRequest {
         model_id: req.model_id,
         messages: vec![
             ChatMessage {
@@ -74,10 +74,50 @@ async fn run_with_mode(
         images: vec![],
         routing: Some("local_only".into()),
     };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(180);
+    let apply = |parsed: semantic::SemanticModelOutput| {
+        sub.mem.lock().unwrap().semantic_apply_accounted(
+            &batch,
+            parsed.processed_observation_ids,
+            parsed.concepts,
+        )
+    };
+    let first = apply(infer_local(&bus, &request, deadline).await?);
+    // The store checks the snapshot and every citation before committing.
+    // A malformed or unrelated failure must not trigger more inference.
+    if !matches!(&first, Err(error) if error == semantic::INSUFFICIENT_SUPPORT)
+        || !batch.evidence.windows(2).any(|pair| {
+            pair[0].independence_key != pair[1].independence_key
+        })
+    {
+        return first;
+    }
+
+    // One fresh attempt, same evidence and deadline. Never send rejected
+    // model text back as an instruction or invent additional supporting IDs.
+    request.messages[0].content.push_str(
+        "\nA previous proposal lacked independent support. Reconsider the complete batch. \
+         Each concept must cite supporting_ids from at least two DIFFERENT origin_group values. \
+         Omit one-off claims. Prefer one narrow recurring pattern to several weak concepts. \
+         Do not count contradicting_ids as support or invent supporting observations.",
+    );
+    let repaired = infer_local(&bus, &request, deadline).await?;
+    if repaired.concepts.is_empty() {
+        // An empty repair must not silently acknowledge a rejected batch.
+        return first;
+    }
+    apply(repaired)
+}
+
+async fn infer_local(
+    bus: &aos_ipc::BusClient,
+    request: &InferRequest,
+    deadline: tokio::time::Instant,
+) -> Result<semantic::SemanticModelOutput, String> {
     let mut inference_id = 0;
-    let result = tokio::time::timeout(std::time::Duration::from_secs(180), async {
+    let result = tokio::time::timeout_at(deadline, async {
         let mut stream = bus
-            .call_stream::<InferRequest, TokenEvent>("model.infer", &request, vec![])
+            .call_stream::<InferRequest, TokenEvent>("model.infer", request, vec![])
             .await
             .map_err(|e| e.to_string())?;
         let mut output = String::new();
@@ -111,13 +151,7 @@ async fn run_with_mode(
         )
         .await;
     }
-    let output = result?;
-    let parsed = semantic::parse_output(&output)?;
-    sub.mem.lock().unwrap().semantic_apply_accounted(
-        &batch,
-        parsed.processed_observation_ids,
-        parsed.concepts,
-    )
+    semantic::parse_output(&result?)
 }
 
 pub fn authorize(
@@ -375,8 +409,25 @@ mod tests {
                 if mode.load(Ordering::SeqCst)==1 {
                     stream.send(&TokenEvent::Error{message:"fixture model unavailable".into()}).await.unwrap();
                 } else {
-                    let contrad = if mode.load(Ordering::SeqCst)==2 {vec![3]} else {vec![]};
-                    let text=json!({"processed_observation_ids":prompt["pending_observation_ids"],"concepts":[{"key":"local_first","kind":"preference","summary":"The user tends to prefer local-first tools.","supporting_ids":[1,2],"contradicting_ids":contrad}]}).to_string();
+                    let repaired = req.messages[0].content.contains("DIFFERENT origin_group");
+                    assert_eq!(req.messages.len(), 2);
+                    assert!(!req.messages[0].content.contains("rejected_model_text"));
+                    let state = mode.load(Ordering::SeqCst);
+                    let mut concept = json!({
+                        "key":"local_first","kind":"preference",
+                        "summary":"The user tends to prefer local-first tools.",
+                        "supporting_ids":[1,2],
+                        "contradicting_ids": if state >= 2 { vec![3] } else { vec![] }
+                    });
+                    if state >= 3 && (!repaired || state == 3) {
+                        concept["supporting_ids"] = json!([1]);
+                        concept["summary"] = json!("rejected_model_text");
+                    }
+                    let concepts = if state == 4 && repaired { vec![] } else { vec![concept] };
+                    let text = json!({
+                        "processed_observation_ids":prompt["pending_observation_ids"],
+                        "concepts": concepts
+                    }).to_string();
                     stream.send(&TokenEvent::Delta{text}).await.unwrap();
                     stream.send(&TokenEvent::Done{prompt_tokens:1,generated_tokens:1,ttft_ms:0.0,tok_s:0.0}).await.unwrap();
                 }
@@ -495,6 +546,28 @@ mod tests {
             .semantic_prompt("user:default", "tools")
             .is_empty());
         assert_eq!(revised.concepts[0].revision, 2);
+        // Never commit a partial batch, an empty repair, or a stale
+        // confirmation. Every retry must obey the original evidence rules.
+        fact("User chose a local deployment for a new project.", "s4");
+        for state in [3, 4, 5] {
+            mode.store(state, Ordering::SeqCst);
+            let before = calls.load(Ordering::SeqCst);
+            let result = ui
+                .call::<_, MemSemanticResponse>("mem.semantic.consolidate", &request, vec![])
+                .await;
+            assert_eq!(calls.load(Ordering::SeqCst), before + 2);
+            if state == 5 {
+                let result = result.unwrap();
+                assert_eq!(result.pending_sources, 0);
+                assert_eq!(result.concepts[0].revision, 3);
+                assert!(result.concepts[0].disputed);
+            } else {
+                assert!(result.is_err());
+                let saved = sub.mem.lock().unwrap().semantic_list("user:default").unwrap();
+                assert_eq!(saved.pending_sources, 1);
+                assert_eq!(saved.concepts[0].revision, 2);
+            }
+        }
         service_task.abort();
         broker_task.abort();
         drop((agent, ui, sub));

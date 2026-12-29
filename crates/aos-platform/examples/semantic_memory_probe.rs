@@ -1,5 +1,5 @@
 //! Real local-model smoke in a new isolated home, using synthetic observations.
-//! Usage: semantic_memory_probe <absolute aos-modeld> <absolute Qwen GGUF>
+//! Usage: semantic_memory_probe <absolute aos-modeld> <absolute Qwen GGUF> [--french]
 use aos_ipc::{BusClient, BusService};
 use aos_platform::{
     memory::MemoryStore,
@@ -28,10 +28,14 @@ fn hash(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os()
+    let mut args: Vec<_> = std::env::args_os()
         .skip(1)
         .map(std::path::PathBuf::from)
         .collect();
+    let french = args.last().is_some_and(|arg| arg == "--french");
+    if french {
+        args.pop();
+    }
     if args.len() != 2 || args.iter().any(|p| !p.is_absolute() || !p.is_file()) {
         return Err("expected absolute modeld and Qwen GGUF paths".into());
     }
@@ -81,6 +85,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ],
         ),
     ];
+    // This second corpus includes both successful and failed verifications.
+    // Rejected single-source interpretations must never become user context.
+    let (subjects, follow_up_subjects, initial_query, later_query) = if french {
+        let subjects=[("user:default",vec![
+            "Pour le prototype de l'éditeur, je choisis Rust et une interface native.",
+            "Je veux pouvoir compiler et utiliser l'éditeur sans connexion.",
+            "Le prochain outil doit démarrer rapidement sur un portable avec peu de mémoire, évitons Electron.",
+            "Pour la nouvelle fonctionnalité, garde le traitement sur le poste, sans appel au cloud.",
+        ]),("agent:builder",vec![
+            "Le worker a considéré la tâche terminée alors que la vérification du code avait été refusée.",
+            "Deux modifications ont donné des résultats incorrects. Les tests de référence ont empêché leur validation.",
+            "Après avoir lu les deux sources, le worker a extrait les fonctions communes puis vérifié 93 cas. Tous ont réussi.",
+            "Un nom de moteur incorrect a été accepté par un contrôle sur une sous-chaîne. Comparer les termes exacts a révélé l'erreur.",
+        ])];
+        let follow_up_subjects=[("user:default",vec![
+            "Le client veut désormais un éditeur en ligne accessible sans rien installer.",
+            "Pour ce contrat, je choisis un hébergement géré car la maintenance locale est trop chère.",
+            "Nous abandonnons la contrainte hors ligne sur cet éditeur pour faciliter la collaboration.",
+            "Pour la livraison, je privilégie la version web hébergée sur le cloud, sans application native.",
+        ]),("agent:builder",vec![
+            "Le worker a reproduit la corruption des URL dans deux tests avant la correction.",
+            "La vérification du corps de réponse et des deux URL originales a confirmé la correction dans le worker.",
+            "Les tests du worker ont confirmé le refus des anciens résultats après une nouvelle écriture.",
+            "La relecture du code généré et 93 vérifications ont confirmé la validité des deux fonctions extraites.",
+        ])];
+        (subjects, follow_up_subjects, "éditeur local et vérification des résultats",
+         "éditeur cloud et vérification des résultats")
+    } else {
+        (subjects, follow_up_subjects, "compiler and native tools", "preferences and task outcomes")
+    };
     for (namespace, texts) in &subjects {
         for (i, text) in texts.iter().enumerate() {
             let req = serde_json::from_value(
@@ -164,7 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .mem
                         .lock()
                         .unwrap()
-                        .semantic_prompt(namespace, "compiler and native tools")
+                        .semantic_prompt(namespace, initial_query)
                         .is_empty();
                     let mut confirmed = false;
                     if let Some(c) = response.concepts.iter().find(|c| !c.disputed) {
@@ -183,7 +217,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .mem
                             .lock()
                             .unwrap()
-                            .semantic_prompt(namespace, "compiler and native tools")
+                            .semantic_prompt(namespace, initial_query)
                             .is_empty();
                     }
                     let mut disputed_confirmation_blocked = false;
@@ -284,7 +318,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .mem
             .lock()
             .unwrap()
-            .semantic_prompt(namespace, "preferences and task outcomes");
+            .semantic_prompt(namespace, later_query);
         let response_concepts = serde_json::to_value(&response.concepts)?;
         let unconfirmed_withheld = response.concepts.iter().all(|concept| {
             concept.status == aos_proto::MemoryObjectStatus::Accepted && !concept.disputed
@@ -323,7 +357,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && r["longitudinal"]["survived_restart"] == true
         })
         && stopped;
-    let report = json!({"ok":ok,"fixture":home,"model_sha256":model_sha,"modeld_sha256":hash(&args[0])?,"owned_modeld_stopped":stopped,"results":results,
+    let report = json!({"ok":ok,"corpus":if french {"fr"} else {"en"},"fixture":home,"model_sha256":model_sha,"modeld_sha256":hash(&args[0])?,"owned_modeld_stopped":stopped,"results":results,
         "scope":"real Qwen through modeld and IPC over two sequential batches of synthetic user and agent observations; automated confirmation; exploratory longitudinal smoke, not a representative semantic-quality benchmark; no installed UI"});
     std::fs::write(
         home.join("report.json"),
