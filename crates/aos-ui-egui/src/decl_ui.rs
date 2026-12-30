@@ -734,9 +734,17 @@ impl DeclUiPanelState {
             "stat_row" => {
                 if let Some(bind) = &w.bind {
                     let val = resolve_bind(cache, bind, w.source.as_deref());
-                    ui.horizontal_wrapped(|ui| {
-                        render_stats(ui, &val, w.items.as_deref());
-                    });
+                    if bind == BRAIN_STATUS {
+                        // Long project paths and validation details can push short
+                        // labels and the subsequent diff outside a wrapped row.
+                        ui.vertical(|ui| {
+                            render_stats(ui, &val, w.items.as_deref());
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            render_stats(ui, &val, w.items.as_deref());
+                        });
+                    }
                 }
             }
             "table" => {
@@ -4614,6 +4622,57 @@ mod brain_review_tests {
             "../../../community/modules/dev-assistant/ui/index.html"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn brain_verdict_keeps_target_test_and_diff_visible_at_preview_widths() {
+        use eframe::egui;
+        use egui_commonmark::CommonMarkCache;
+
+        let mut panel = DeclUiPanelState::new("dev-assistant");
+        panel.set_document(document());
+        panel.form_fields.insert("root".into(), "demo".into());
+        let id = "77777777-7777-4777-8777-777777777777";
+        panel.form_fields.insert("proposal_id".into(), id.into());
+        let root = r"C:\Users\tester\AppData\Local\Temp\akasha-host-pilot-abcdefgh";
+        panel.set_bind_result(BRAIN_STATUS, json!({
+            "proposal_id": id, "workspace_id": "demo", "current_status": "awaiting_approval",
+            "project_path": format!(r"{root}\project"),
+            "approval_expires_at": "2030-01-01T10:00:00.000000+00:00",
+            "file": "value.py", "test": "check.py",
+            "validation": {"status":"passed","guest_exit_code":18176,"read_only_input":true,
+                "disabled_channels":["Networking","ClipboardRedirection","AudioInput","VideoInput","PrinterRedirection","VGpu"]},
+            "proposal_path": format!(r"{root}\runs\projects\{id}\proposal"),
+            "diff_sha256": "a".repeat(64),
+            "verified_diff": "--- a/value.py\n+++ b/value.py\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n"
+        }));
+
+        for width in [820.0, 1100.0, 1250.0, 1440.0] {
+            let ctx = egui::Context::default();
+            let mut md = CommonMarkCache::default();
+            let input = egui::RawInput {
+                // Include the entire scrollable Dev Assistant form.
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 60000.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let actions = panel.ui(ui, &mut md, "Actualiser", "fr");
+                    assert!(actions.invoke.is_none() && !actions.refresh);
+                });
+            });
+            let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            }).collect();
+            for expected in ["file: value.py", "test: check.py", "-VALUE = 1", "+VALUE = 2",
+                             "Examiner dans le bureau Brain"] {
+                assert!(labels.contains(&expected), "width {width}, missing {expected}");
+            }
+        }
     }
 
     #[test]

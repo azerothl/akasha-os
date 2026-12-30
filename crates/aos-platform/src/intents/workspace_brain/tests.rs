@@ -123,8 +123,8 @@ fn desktop_review_is_scoped_to_the_verified_proposal_and_has_no_decision_argumen
             .as_nanos()
     ));
     std::fs::create_dir(&base).unwrap();
-    let project = base.join("project");
-    let runs = base.join("runs");
+    let project = base.join(".").join("project");
+    let runs = base.join(".").join("runs");
     let proposal = runs.join("projects").join(ID).join("proposal");
     std::fs::create_dir(&project).unwrap();
     std::fs::create_dir_all(&proposal).unwrap();
@@ -151,8 +151,9 @@ fn desktop_review_is_scoped_to_the_verified_proposal_and_has_no_decision_argumen
     );
     assert_eq!(args.len(), 11);
     assert_eq!(args[4], "akasha_brain.desktop");
-    assert_eq!(args[6], project.canonicalize().unwrap().as_os_str());
-    assert_eq!(args[8], proposal.canonicalize().unwrap().as_os_str());
+    // Preserve the MCP spelling even when canonicalization changes it.
+    assert_eq!(args[6], project.as_os_str());
+    assert_eq!(args[8], proposal.as_os_str());
     for (field, invalid) in [
         ("proposal_path", json!(runs)),
         ("project_path", json!(runs)),

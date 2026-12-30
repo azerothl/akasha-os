@@ -175,10 +175,10 @@ fn desktop_command(
     record: &Value,
 ) -> Result<std::process::Command, String> {
     let invalid = "Refresh this proposal in Brain before continuing";
-    let project = Path::new(config.args.get(3).ok_or(invalid)?);
+    let configured_project = Path::new(config.args.get(3).ok_or(invalid)?);
     let id = record["proposal_id"].as_str().ok_or(invalid)?;
     if record["current_status"] != "awaiting_approval"
-        || !project.is_absolute()
+        || !configured_project.is_absolute()
         || id.len() != 36
         || !id.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
@@ -187,7 +187,7 @@ fn desktop_command(
     {
         return Err(invalid.into());
     }
-    let project = project.canonicalize().map_err(|_| invalid)?;
+    let project = configured_project.canonicalize().map_err(|_| invalid)?;
     check_profile(config, &project)?;
     let checked = decode(
         &json!({"structuredContent":record}).to_string(),
@@ -198,9 +198,8 @@ fn desktop_command(
         return Err(invalid.into());
     }
     let python = Path::new(&config.command);
-    let runs = Path::new(&config.args[5])
-        .canonicalize()
-        .map_err(|_| invalid)?;
+    let configured_runs = Path::new(&config.args[5]);
+    let runs = configured_runs.canonicalize().map_err(|_| invalid)?;
     let expected = runs.join("projects").join(id).join("proposal");
     let proposal = Path::new(record["proposal_path"].as_str().ok_or(invalid)?);
     if python.file_name() != Some(std::ffi::OsStr::new("python.exe"))
@@ -229,13 +228,18 @@ fn desktop_command(
     {
         return Err(invalid.into());
     }
+    // Brain identifies the project from the Python-resolved MCP launch path.
+    // Rust canonicalization can add the Windows verbatim prefix, which changes
+    // that identity. Keep canonical paths for all checks above and launch with
+    // the same trusted profile paths as MCP, never a path from the response.
+    let review_dir = configured_runs.join("projects").join(id).join("proposal");
     let mut command = std::process::Command::new(python);
     command
         .current_dir(checkout)
         .args(["-E", "-s", "-B", "-m", "akasha_brain.desktop", "--project"])
-        .arg(project)
+        .arg(configured_project)
         .arg("--proposal")
-        .arg(expected)
+        .arg(review_dir)
         .arg("--python-runtime")
         .arg(&config.args[7])
         .stdin(std::process::Stdio::null());
