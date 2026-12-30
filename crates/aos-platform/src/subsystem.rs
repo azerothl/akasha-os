@@ -149,6 +149,7 @@ pub struct PlatformSubsystem {
     /// Multi-file patch undo groups (#247 DA.3).
     pub workspace_patches: Mutex<crate::workspace_patch::WorkspacePatchManager>,
     pub workspace_process_policy: PathBuf,
+    pub(crate) brain_mcp: tokio::sync::Mutex<Option<crate::intents::workspace_brain::Session>>,
     pub refactors: Mutex<crate::workspace_refactor::RefactorStore>,
     pub debug: Arc<tokio::sync::Mutex<crate::workspace_debug::DebugManager>>,
     /// Mix Path A sessions (presets + confirm/undo; no DAW).
@@ -275,6 +276,7 @@ impl PlatformSubsystem {
             workspaces: Mutex::new(workspaces),
             workspace_patches: Mutex::new(workspace_patches),
             workspace_process_policy: PathBuf::from(&config.sessions_dir).join("workspace-process-policy.json"),
+            brain_mcp: tokio::sync::Mutex::new(None),
             refactors: Mutex::new(crate::workspace_refactor::RefactorStore::open(PathBuf::from(&config.sessions_dir).as_path())?),
             debug: Arc::new(tokio::sync::Mutex::new(crate::workspace_debug::DebugManager::default())),
             mix: Mutex::new(crate::mix::MixSessionStore::default()),
@@ -1838,7 +1840,7 @@ impl HostServices for PlatformSubsystem {
                 }
                 serde_json::to_value(resp).map_err(|e| e.to_string())
             }
-            "workspace.inspect" | "workspace.inventory" | "workspace.read" | "refactor.create" | "refactor.submit" | "refactor.review" | "refactor.apply" | "refactor.undo" | "process.run" | "git.commit" | "debug.start" | "debug.request" | "debug.stop" | "studio.project" | "studio.lsp" | "studio.reindex" | "studio.memory" | "studio.memory.update" => {
+            "workspace.inspect" | "workspace.inventory" | "workspace.read" | "brain.prepare" | "brain.status" | "refactor.create" | "refactor.submit" | "refactor.review" | "refactor.apply" | "refactor.undo" | "process.run" | "git.commit" | "debug.start" | "debug.request" | "debug.stop" | "studio.project" | "studio.lsp" | "studio.reindex" | "studio.memory" | "studio.memory.update" => {
                 // module.invoke runs guest host calls on spawn_blocking; the
                 // normal asynchronous confirmation service stays responsive.
                 let runtime = tokio::runtime::Handle::try_current()

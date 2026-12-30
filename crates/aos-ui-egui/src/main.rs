@@ -1858,8 +1858,9 @@ Puis module.list pour confirmer que cohortmod est installé. Termine avec goal.c
                 // Keep an already-loaded DeclUI session (Create job progress,
                 // form state, preview path) across leave/re-enter. Explicit
                 // Refresh still uses ModuleUiRefresh → full reload.
-                if let Some(panel) = self.decl_panels.get(&name) {
+                if let Some(panel) = self.decl_panels.get_mut(&name) {
                     if !panel.needs_ui_load() {
+                        panel.clear_brain_review();
                         for tool in panel.tools_to_bind() {
                             let _ = self.cmd_tx.send(Cmd::ModuleUiBind {
                                 module: name.clone(),

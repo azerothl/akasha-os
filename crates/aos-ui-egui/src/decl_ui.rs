@@ -17,6 +17,9 @@ use std::collections::HashMap;
 
 mod dev_widgets;
 
+const BRAIN_PREPARE: &str = "dev-assistant.brain_prepare";
+const BRAIN_STATUS: &str = "dev-assistant.brain_status";
+
 #[derive(Debug, Clone)]
 pub struct DeclUiServiceAction {
     pub action_id: String,
@@ -90,6 +93,7 @@ impl DeclUiPanelState {
     }
 
     pub fn set_document(&mut self, doc: DeclUiDocument) {
+        self.clear_brain_review();
         self.error.clear();
         self.create_preset_key.clear();
         self.contract = doc.contract.unwrap_or(1);
@@ -120,6 +124,7 @@ impl DeclUiPanelState {
     }
 
     pub fn close(&mut self) {
+        self.clear_brain_review();
         self.subscriptions.clear();
         self.job_throttle.clear();
         self.image_views.clear();
@@ -147,6 +152,11 @@ impl DeclUiPanelState {
     }
 
     pub fn set_bind_result(&mut self, tool: &str, result: Value) {
+        if self.module == "dev-assistant" && tool == BRAIN_PREPARE {
+            if let Some(id) = result.get("proposal_id").and_then(Value::as_str) {
+                self.form_fields.insert("proposal_id".into(), id.into());
+            }
+        }
         if tool == "create.result.get" {
             if let Some(path) = result.get("path").and_then(Value::as_str) {
                 self.local_state
@@ -283,6 +293,47 @@ impl DeclUiPanelState {
         );
     }
 
+    pub(crate) fn clear_brain_review(&mut self) {
+        if self.module == "dev-assistant" {
+            self.bind_cache.remove(BRAIN_PREPARE);
+            self.bind_cache.remove(BRAIN_STATUS);
+        }
+    }
+
+    fn brain_review(&self) -> Option<&Value> {
+        if self.module != "dev-assistant" || self.pending_invoke {
+            return None;
+        }
+        let row = self.bind_cache.get(BRAIN_STATUS)?;
+        let id = self.form_fields.get("proposal_id")?;
+        let root = self.form_fields.get("root")?;
+        let root = root.strip_prefix("/host/").unwrap_or(root).trim_end_matches('/');
+        (row["current_status"] == "awaiting_approval"
+            && row["proposal_id"] == id.as_str()
+            && row["workspace_id"] == root)
+            .then_some(row)
+    }
+
+    pub fn begin_tool_invoke(
+        &mut self,
+        tool: &str,
+        refresh_binds: Vec<String>,
+        mut clear_form_keys: Vec<String>,
+    ) {
+        if self.module == "dev-assistant" && matches!(tool, BRAIN_PREPARE | BRAIN_STATUS) {
+            // A failed refresh must not leave the previous verified diff visible.
+            self.clear_brain_review();
+            if tool == BRAIN_PREPARE {
+                self.form_fields.remove("proposal_id");
+            }
+            // Refresh the same proposal without submitting the edit again.
+            clear_form_keys.retain(|key| !matches!(key.as_str(), "root" | "proposal_id"));
+        }
+        self.set_pending_invoke(true);
+        self.pending_refresh_binds = refresh_binds;
+        self.pending_clear_form_keys = clear_form_keys;
+    }
+
     pub fn set_pending_invoke(&mut self, pending: bool) {
         self.pending_invoke = pending;
     }
@@ -294,10 +345,17 @@ impl DeclUiPanelState {
     }
 
     pub fn tools_to_bind(&self) -> Vec<String> {
-        self.document
+        let mut tools = self
+            .document
             .as_ref()
             .map(|d| d.bind_tools())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if self.module == "dev-assistant" {
+            // ModuleUiBind invokes with {}. The other widgets display explicit
+            // form results, not actions to run on initial load or tab re-entry.
+            tools.retain(|tool| tool == "dev-assistant.list");
+        }
+        tools
     }
 
     pub fn bindings_to_fetch(&self) -> Vec<(String, String)> {
@@ -382,6 +440,19 @@ impl DeclUiPanelState {
             self.pending_invoke,
             &mut actions,
         );
+        if let Some(review) = self.brain_review() {
+            let fr = language.starts_with("fr");
+            let label = if fr { "Examiner dans le bureau Brain" } else { "Review in Brain desktop" };
+            if ui.add_enabled(actions.invoke.is_none() && !actions.refresh, egui::Button::new(label)).clicked() {
+                let opened = aos_platform::intents::workspace_brain::open_desktop_review(review);
+                self.status = match (opened, fr) {
+                    (Ok(()), true) => "Ouverture demandée. Vérifiez le diff dans Brain, puis actualisez ici.",
+                    (Ok(()), false) => "Launch requested. Check the diff in Brain, then refresh here.",
+                    (Err(_), true) => "Actualisez la proposition ou ouvrez le dossier indiqué dans Brain.",
+                    (Err(_), false) => "Refresh the proposal or open the listed folder in Brain.",
+                }.into();
+            }
+        }
         if self.module == "illustration-studio" && actions.service_action.is_none() {
             let shortcut = ui.input(|input| {
                 if input.modifiers.command && input.key_pressed(egui::Key::S) {
@@ -663,9 +734,17 @@ impl DeclUiPanelState {
             "stat_row" => {
                 if let Some(bind) = &w.bind {
                     let val = resolve_bind(cache, bind, w.source.as_deref());
-                    ui.horizontal_wrapped(|ui| {
-                        render_stats(ui, &val, w.items.as_deref());
-                    });
+                    if bind == BRAIN_STATUS {
+                        // Long project paths and validation details can push short
+                        // labels and the subsequent diff outside a wrapped row.
+                        ui.vertical(|ui| {
+                            render_stats(ui, &val, w.items.as_deref());
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            render_stats(ui, &val, w.items.as_deref());
+                        });
+                    }
                 }
             }
             "table" => {
@@ -4530,6 +4609,162 @@ fn value_display(v: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Null => "—".into(),
         other => serde_json::to_string(other).unwrap_or_else(|_| "—".into()),
+    }
+}
+
+#[cfg(test)]
+mod brain_review_tests {
+    use super::{resolve_bind, DeclUiDocument, DeclUiPanelState, BRAIN_PREPARE, BRAIN_STATUS};
+    use serde_json::json;
+
+    fn document() -> DeclUiDocument {
+        DeclUiDocument::parse_json(include_bytes!(
+            "../../../community/modules/dev-assistant/ui/index.html"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn brain_verdict_keeps_target_test_and_diff_visible_at_preview_widths() {
+        use eframe::egui;
+        use egui_commonmark::CommonMarkCache;
+
+        let mut panel = DeclUiPanelState::new("dev-assistant");
+        panel.set_document(document());
+        panel.form_fields.insert("root".into(), "demo".into());
+        let id = "77777777-7777-4777-8777-777777777777";
+        panel.form_fields.insert("proposal_id".into(), id.into());
+        let root = r"C:\Users\tester\AppData\Local\Temp\akasha-host-pilot-abcdefgh";
+        panel.set_bind_result(BRAIN_STATUS, json!({
+            "proposal_id": id, "workspace_id": "demo", "current_status": "awaiting_approval",
+            "project_path": format!(r"{root}\project"),
+            "approval_expires_at": "2030-01-01T10:00:00.000000+00:00",
+            "file": "value.py", "test": "check.py",
+            "validation": {"status":"passed","guest_exit_code":18176,"read_only_input":true,
+                "disabled_channels":["Networking","ClipboardRedirection","AudioInput","VideoInput","PrinterRedirection","VGpu"]},
+            "proposal_path": format!(r"{root}\runs\projects\{id}\proposal"),
+            "diff_sha256": "a".repeat(64),
+            "verified_diff": "--- a/value.py\n+++ b/value.py\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 2\n"
+        }));
+
+        for width in [820.0, 1100.0, 1250.0, 1440.0] {
+            let ctx = egui::Context::default();
+            let mut md = CommonMarkCache::default();
+            let input = egui::RawInput {
+                // Include the entire scrollable Dev Assistant form.
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 60000.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let actions = panel.ui(ui, &mut md, "Actualiser", "fr");
+                    assert!(actions.invoke.is_none() && !actions.refresh);
+                });
+            });
+            let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            }).collect();
+            for expected in ["file: value.py", "test: check.py", "-VALUE = 1", "+VALUE = 2",
+                             "Examiner dans le bureau Brain"] {
+                assert!(labels.contains(&expected), "width {width}, missing {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_dev_assistant_never_submits_an_empty_brain_form() {
+        let mut panel = DeclUiPanelState::new("dev-assistant");
+        let doc = document();
+        let tools = doc.referenced_tools();
+        assert!(tools.iter().any(|name| name == BRAIN_PREPARE));
+        assert!(tools.iter().any(|name| name == BRAIN_STATUS));
+        panel.set_document(doc);
+        assert_eq!(panel.tools_to_bind(), vec!["dev-assistant.list"]);
+    }
+
+    #[test]
+    fn desktop_review_tracks_the_selected_workspace_and_proposal() {
+        let mut panel = DeclUiPanelState::new("dev-assistant");
+        panel.form_fields.insert("root".into(), "demo".into());
+        panel.form_fields.insert("proposal_id".into(), "new".into());
+        panel.set_bind_result(BRAIN_STATUS, json!({"workspace_id":"demo",
+            "current_status":"awaiting_approval","proposal_id":"new"}));
+        assert!(panel.brain_review().is_some());
+        panel.form_fields.insert("root".into(), "/host/demo/".into());
+        assert!(panel.brain_review().is_some());
+        panel.set_pending_invoke(true);
+        assert!(panel.brain_review().is_none());
+        panel.set_pending_invoke(false);
+        panel.form_fields.insert("root".into(), "other".into());
+        assert!(panel.brain_review().is_none());
+        panel.form_fields.insert("root".into(), "demo".into());
+        panel.form_fields.insert("proposal_id".into(), "old".into());
+        assert!(panel.brain_review().is_none());
+    }
+
+    #[test]
+    fn refresh_retains_the_proposal_but_never_reuses_an_old_verdict() {
+        let mut panel = DeclUiPanelState::new("dev-assistant");
+        panel.set_document(document());
+        panel.form_fields.insert("root".into(), "demo".into());
+        panel.form_fields.insert("proposal_id".into(), "old".into());
+        panel
+            .form_fields
+            .insert("replacement".into(), "new text".into());
+        let review = json!({"current_status":"awaiting_approval","verified_diff":"old diff"});
+        panel.set_bind_result(BRAIN_STATUS, review.clone());
+
+        panel.begin_tool_invoke(
+            BRAIN_PREPARE,
+            vec![],
+            vec!["root".into(), "replacement".into()],
+        );
+        assert!(!panel.bind_cache.contains_key(BRAIN_STATUS));
+        assert!(!panel.form_fields.contains_key("proposal_id"));
+        panel.set_pending_invoke(false);
+        panel.set_bind_result(
+            BRAIN_PREPARE,
+            json!({"proposal_id":"new","status":"waiting"}),
+        );
+        let clear = std::mem::take(&mut panel.pending_clear_form_keys);
+        panel.clear_form_keys(&clear);
+        assert_eq!(panel.form_fields["root"], "demo");
+        assert_eq!(panel.form_fields["proposal_id"], "new");
+        assert!(!panel.form_fields.contains_key("replacement"));
+
+        panel.begin_tool_invoke(
+            BRAIN_STATUS,
+            vec![],
+            vec!["root".into(), "proposal_id".into()],
+        );
+        assert!(panel.pending_clear_form_keys.is_empty());
+        panel.set_pending_invoke(false);
+        panel.set_bind_result(BRAIN_STATUS, json!({"verified_diff":"new diff"}));
+        assert_eq!(
+            resolve_bind(&panel.bind_cache, BRAIN_STATUS, Some("verified_diff")),
+            "new diff"
+        );
+
+        // A transport failure produces no bind result; only the lookup key survives.
+        panel.begin_tool_invoke(
+            BRAIN_STATUS,
+            vec![],
+            vec!["root".into(), "proposal_id".into()],
+        );
+        panel.set_pending_invoke(false);
+        assert!(resolve_bind(&panel.bind_cache, BRAIN_STATUS, Some("verified_diff")).is_null());
+        assert_eq!(panel.form_fields["proposal_id"], "new");
+        panel.set_bind_result(BRAIN_STATUS, review.clone());
+        panel.clear_brain_review();
+        assert!(!panel.bind_cache.contains_key(BRAIN_STATUS));
+        assert_eq!(panel.form_fields["proposal_id"], "new");
+        panel.set_bind_result(BRAIN_STATUS, review);
+        panel.set_document(document());
+        assert!(!panel.bind_cache.contains_key(BRAIN_STATUS));
     }
 }
 
